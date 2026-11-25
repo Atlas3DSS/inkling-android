@@ -139,6 +139,31 @@ struct IoCounters {
   std::uint64_t storage_counter_rchar_bytes = 0;
 };
 
+struct ContextLengthAccounting {
+  std::uint32_t filled_prefix_tokens = 0;
+  std::uint32_t decode_tokens_fed = 0;
+  std::uint32_t emitted_tokens = 0;
+  std::uint32_t committed_kv_tokens = 0;
+  std::uint32_t total_sequence_length_including_final_emitted = 0;
+};
+
+inline std::uint32_t committed_decode_tokens_for_emitted(std::uint32_t emitted_tokens) noexcept {
+  return emitted_tokens > 0u ? (emitted_tokens - 1u) : 0u;
+}
+
+inline ContextLengthAccounting compute_context_length_accounting(
+    std::uint32_t filled_prefix_tokens,
+    std::uint32_t decode_tokens_fed,
+    std::uint32_t emitted_tokens) noexcept {
+  ContextLengthAccounting out{};
+  out.filled_prefix_tokens = filled_prefix_tokens;
+  out.decode_tokens_fed = decode_tokens_fed;
+  out.emitted_tokens = emitted_tokens;
+  out.committed_kv_tokens = filled_prefix_tokens + decode_tokens_fed;
+  out.total_sequence_length_including_final_emitted = filled_prefix_tokens + emitted_tokens;
+  return out;
+}
+
 ObservedMemorySnapshot read_linux_proc_observed();
 bool read_proc_self_io(std::uint64_t* out_rchar, std::uint64_t* out_read_bytes);
 

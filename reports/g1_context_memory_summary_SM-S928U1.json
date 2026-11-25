@@ -2,37 +2,78 @@
   "device": "Samsung Galaxy S24 Ultra (SM-S928U1, Adreno 750 UMA, vk_max_storage_buffer_range=134217728)",
   "os_headroom_enforced_mib_galaxy": 1264,
   "capacity_vs_qualified_filled_distinction": {
+    "galaxy_cal_4k": {
+      "allocated_ctx_capacity": 4096,
+      "reserved_graph_n_kv": 4096,
+      "actual_filled_prefix_tokens": 128,
+      "decode_tokens_fed": 3,
+      "committed_kv_length_tokens": 131,
+      "emitted_tokens": 4,
+      "total_sequence_length_including_final_emitted": 132,
+      "qualified_filled_length_tokens": 131,
+      "executed_graph_n_kv_max": 256
+    },
     "galaxy_4k": {
       "allocated_ctx_capacity": 4096,
       "reserved_graph_n_kv": 4096,
-      "qualified_filled_length_tokens": 268,
+      "actual_filled_prefix_tokens": 260,
+      "decode_tokens_fed": 7,
+      "committed_kv_length_tokens": 267,
+      "emitted_tokens": 8,
+      "total_sequence_length_including_final_emitted": 268,
+      "qualified_filled_length_tokens": 267,
       "executed_graph_n_kv_max": 512
     },
     "galaxy_8k": {
       "allocated_ctx_capacity": 8192,
       "reserved_graph_n_kv": 8192,
-      "qualified_filled_length_tokens": 136,
+      "actual_filled_prefix_tokens": 128,
+      "decode_tokens_fed": 7,
+      "committed_kv_length_tokens": 135,
+      "emitted_tokens": 8,
+      "total_sequence_length_including_final_emitted": 136,
+      "qualified_filled_length_tokens": 135,
       "executed_graph_n_kv_max": 256
     },
     "galaxy_16k": {
       "allocated_ctx_capacity": 16384,
       "reserved_graph_n_kv": 16384,
-      "qualified_filled_length_tokens": 136,
+      "actual_filled_prefix_tokens": 128,
+      "decode_tokens_fed": 7,
+      "committed_kv_length_tokens": 135,
+      "emitted_tokens": 8,
+      "total_sequence_length_including_final_emitted": 136,
+      "qualified_filled_length_tokens": 135,
       "executed_graph_n_kv_max": 256
     },
     "desktop_4k_same_ubatch4": {
       "allocated_ctx_capacity": 4096,
-      "qualified_filled_length_tokens": 3844,
+      "actual_filled_prefix_tokens": 3840,
+      "decode_tokens_fed": 3,
+      "committed_kv_length_tokens": 3843,
+      "emitted_tokens": 4,
+      "total_sequence_length_including_final_emitted": 3844,
+      "qualified_filled_length_tokens": 3843,
       "executed_graph_n_kv_max": 4096
     },
     "desktop_8k_same_ubatch4": {
       "allocated_ctx_capacity": 8192,
-      "qualified_filled_length_tokens": 7684,
+      "actual_filled_prefix_tokens": 7680,
+      "decode_tokens_fed": 3,
+      "committed_kv_length_tokens": 7683,
+      "emitted_tokens": 4,
+      "total_sequence_length_including_final_emitted": 7684,
+      "qualified_filled_length_tokens": 7683,
       "executed_graph_n_kv_max": 7936
     },
     "desktop_16k_same_ubatch4": {
       "allocated_ctx_capacity": 16384,
-      "qualified_filled_length_tokens": 15364,
+      "actual_filled_prefix_tokens": 15360,
+      "decode_tokens_fed": 3,
+      "committed_kv_length_tokens": 15363,
+      "emitted_tokens": 4,
+      "total_sequence_length_including_final_emitted": 15364,
+      "qualified_filled_length_tokens": 15363,
       "executed_graph_n_kv_max": 15616
     }
   },
@@ -47,9 +88,9 @@
       "allocated_ctx_capacity": 4096,
       "reserved_graph_n_kv": 4096,
       "actual_filled_prefix_tokens": 128,
-      "actual_total_tokens_processed": 132,
+      "actual_total_tokens_processed": 131,
       "executed_graph_n_kv_max": 256,
-      "qualified_filled_length_tokens": 132,
+      "qualified_filled_length_tokens": 131,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " The main constraint is",
@@ -135,7 +176,11 @@
         "sched_cpu_bytes": 6491168,
         "sched_vk_bytes": 6663040,
         "vk_prealloc_bytes": 722432
-      }
+      },
+      "decode_tokens_fed": 3,
+      "emitted_tokens": 4,
+      "committed_kv_length_tokens": 131,
+      "total_sequence_length_including_final_emitted": 132
     },
     "galaxy_4k_260": {
       "backend": "vulkan",
@@ -146,9 +191,9 @@
       "allocated_ctx_capacity": 4096,
       "reserved_graph_n_kv": 4096,
       "actual_filled_prefix_tokens": 260,
-      "actual_total_tokens_processed": 268,
+      "actual_total_tokens_processed": 267,
       "executed_graph_n_kv_max": 512,
-      "qualified_filled_length_tokens": 268,
+      "qualified_filled_length_tokens": 267,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " The main constraint is that staging buffer",
@@ -234,7 +279,11 @@
         "sched_cpu_bytes": 6491168,
         "sched_vk_bytes": 6663040,
         "vk_prealloc_bytes": 1246720
-      }
+      },
+      "decode_tokens_fed": 7,
+      "emitted_tokens": 8,
+      "committed_kv_length_tokens": 267,
+      "total_sequence_length_including_final_emitted": 268
     },
     "galaxy_8k_128": {
       "backend": "vulkan",
@@ -245,9 +294,9 @@
       "allocated_ctx_capacity": 8192,
       "reserved_graph_n_kv": 8192,
       "actual_filled_prefix_tokens": 128,
-      "actual_total_tokens_processed": 136,
+      "actual_total_tokens_processed": 135,
       "executed_graph_n_kv_max": 256,
-      "qualified_filled_length_tokens": 136,
+      "qualified_filled_length_tokens": 135,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " The main constraint is that the system must",
@@ -333,7 +382,11 @@
         "sched_cpu_bytes": 6491168,
         "sched_vk_bytes": 11596672,
         "vk_prealloc_bytes": 722432
-      }
+      },
+      "decode_tokens_fed": 7,
+      "emitted_tokens": 8,
+      "committed_kv_length_tokens": 135,
+      "total_sequence_length_including_final_emitted": 136
     },
     "galaxy_16k_128": {
       "backend": "vulkan",
@@ -344,9 +397,9 @@
       "allocated_ctx_capacity": 16384,
       "reserved_graph_n_kv": 16384,
       "actual_filled_prefix_tokens": 128,
-      "actual_total_tokens_processed": 136,
+      "actual_total_tokens_processed": 135,
       "executed_graph_n_kv_max": 256,
-      "qualified_filled_length_tokens": 136,
+      "qualified_filled_length_tokens": 135,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " The main constraint is that the system must",
@@ -432,7 +485,11 @@
         "sched_cpu_bytes": 6491168,
         "sched_vk_bytes": 21242752,
         "vk_prealloc_bytes": 722432
-      }
+      },
+      "decode_tokens_fed": 7,
+      "emitted_tokens": 8,
+      "committed_kv_length_tokens": 135,
+      "total_sequence_length_including_final_emitted": 136
     },
     "desktop_4k_3840": {
       "backend": "cpu",
@@ -443,9 +500,9 @@
       "allocated_ctx_capacity": 4096,
       "reserved_graph_n_kv": 4096,
       "actual_filled_prefix_tokens": 3840,
-      "actual_total_tokens_processed": 3844,
+      "actual_total_tokens_processed": 3843,
       "executed_graph_n_kv_max": 4096,
-      "qualified_filled_length_tokens": 3844,
+      "qualified_filled_length_tokens": 3843,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " Staging buffer",
@@ -531,7 +588,11 @@
         "sched_cpu_bytes": 6528448,
         "sched_vk_bytes": 0,
         "vk_prealloc_bytes": 0
-      }
+      },
+      "decode_tokens_fed": 3,
+      "emitted_tokens": 4,
+      "committed_kv_length_tokens": 3843,
+      "total_sequence_length_including_final_emitted": 3844
     },
     "desktop_8k_7680": {
       "backend": "cpu",
@@ -542,9 +603,9 @@
       "allocated_ctx_capacity": 8192,
       "reserved_graph_n_kv": 8192,
       "actual_filled_prefix_tokens": 7680,
-      "actual_total_tokens_processed": 7684,
+      "actual_total_tokens_processed": 7683,
       "executed_graph_n_kv_max": 7936,
-      "qualified_filled_length_tokens": 7684,
+      "qualified_filled_length_tokens": 7683,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " Staging buffer",
@@ -630,7 +691,11 @@
         "sched_cpu_bytes": 11378112,
         "sched_vk_bytes": 0,
         "vk_prealloc_bytes": 0
-      }
+      },
+      "decode_tokens_fed": 3,
+      "emitted_tokens": 4,
+      "committed_kv_length_tokens": 7683,
+      "total_sequence_length_including_final_emitted": 7684
     },
     "desktop_16k_15360": {
       "backend": "cpu",
@@ -641,9 +706,9 @@
       "allocated_ctx_capacity": 16384,
       "reserved_graph_n_kv": 16384,
       "actual_filled_prefix_tokens": 15360,
-      "actual_total_tokens_processed": 15364,
+      "actual_total_tokens_processed": 15363,
       "executed_graph_n_kv_max": 15616,
-      "qualified_filled_length_tokens": 15364,
+      "qualified_filled_length_tokens": 15363,
       "n_ubatch": 4,
       "kv_dtype": "F16",
       "generated_text": " The main constraint is",
@@ -729,7 +794,12 @@
         "sched_cpu_bytes": 21077440,
         "sched_vk_bytes": 0,
         "vk_prealloc_bytes": 0
-      }
+      },
+      "decode_tokens_fed": 3,
+      "emitted_tokens": 4,
+      "committed_kv_length_tokens": 15363,
+      "total_sequence_length_including_final_emitted": 15364
     }
-  }
+  },
+  "accounting_correction_note": "Corrected derived KV length accounting per astartes-maxima review att-9ec5f679: the final emitted token is sampled without being fed back into llama_process(DECODE), so decode_tokens_fed = max(0, emitted_tokens - 1) and committed KV lengths are 267/135/135 on Galaxy (cal=131) and 3843/7683/15363 on Desktop, distinct from emitted sequence totals (268/136/136, 132, 3844/7684/15364) and executed graph n_kv spans (512/256/256, 256, 4096/7936/15616). The frozen 2d892ef raw run JSON files are preserved untouched on disk."
 }

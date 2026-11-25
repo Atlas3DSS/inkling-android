@@ -1491,6 +1491,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     split_boundary_logits.assign(prefill_logits, prefill_logits + n_vocab);
   }
 
+  std::uint32_t decode_tokens_fed = 0;
   double decode_step_sum_ms = 0.0;
   for (std::uint32_t step = 1; step < cfg.n_predict; ++step) {
     if (cfg.test_kv_ckpt && !cfg.has_vision_input && split_step > 0 && step == split_step) {
@@ -1530,6 +1531,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
       res.error_message = "decode llama_process failed at step " + std::to_string(step);
       return res;
     }
+    ++decode_tokens_fed;
     float* step_logits = llama_get_logits_ith(ctx, -1);
     const auto ts1 = std::chrono::steady_clock::now();
 
@@ -1572,9 +1574,15 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     logits_bin_ofs.close();
   }
 
-  res.actual_total_tokens_processed =
-      res.actual_filled_prefix_tokens + static_cast<std::uint32_t>(res.generated_tokens.size());
-  res.qualified_filled_length_tokens = res.actual_total_tokens_processed;
+  const ContextLengthAccounting ctx_len = compute_context_length_accounting(
+      res.actual_filled_prefix_tokens, decode_tokens_fed,
+      static_cast<std::uint32_t>(res.generated_tokens.size()));
+  res.decode_tokens_fed = ctx_len.decode_tokens_fed;
+  res.emitted_tokens = ctx_len.emitted_tokens;
+  res.actual_total_tokens_processed = ctx_len.committed_kv_tokens;
+  res.qualified_filled_length_tokens = ctx_len.committed_kv_tokens;
+  res.total_sequence_length_including_final_emitted =
+      ctx_len.total_sequence_length_including_final_emitted;
 
   llama_inkling_ctx_stats_t cstats_post{};
   if (llama_inkling_context_get_stats(ctx, &cstats_post)) {
@@ -1903,7 +1911,12 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "    \"allocated_ctx_capacity\": " << cfg.n_ctx << ",\n";
   os << "    \"reserved_graph_n_kv\": " << res.reserved_graph_measured.max_n_kv << ",\n";
   os << "    \"actual_filled_prefix_tokens\": " << res.actual_filled_prefix_tokens << ",\n";
+  os << "    \"decode_tokens_fed\": " << res.decode_tokens_fed << ",\n";
   os << "    \"actual_total_tokens_processed\": " << res.actual_total_tokens_processed << ",\n";
+  os << "    \"committed_kv_length_tokens\": " << res.actual_total_tokens_processed << ",\n";
+  os << "    \"emitted_tokens\": " << res.emitted_tokens << ",\n";
+  os << "    \"total_sequence_length_including_final_emitted\": "
+     << res.total_sequence_length_including_final_emitted << ",\n";
   os << "    \"executed_graph_n_kv_max\": " << res.executed_live_graph_peak_measured.max_n_kv << ",\n";
   os << "    \"qualified_filled_length_tokens\": " << res.qualified_filled_length_tokens << "\n";
   os << "  },\n";

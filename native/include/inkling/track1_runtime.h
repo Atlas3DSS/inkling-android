@@ -125,8 +125,11 @@ struct Track1RunResult {
   bool vision_unloaded_before_decode = false;
 
   std::uint32_t actual_filled_prefix_tokens = 0;
+  std::uint32_t decode_tokens_fed = 0;
+  std::uint32_t emitted_tokens = 0;
   std::uint32_t actual_total_tokens_processed = 0;
   std::uint32_t qualified_filled_length_tokens = 0;
+  std::uint32_t total_sequence_length_including_final_emitted = 0;
 
   std::vector<std::int32_t> prompt_tokens;
   std::vector<std::int32_t> forced_input_tokens;

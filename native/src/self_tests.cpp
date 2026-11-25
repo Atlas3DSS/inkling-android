@@ -380,6 +380,47 @@ SuiteResult run_memory_budget_suite() {
     INKLING_CHK(ctx, obs.mem_total_bytes > 0);
   }
 
+  // 5. Committed KV length vs emitted length accounting (including one-output regression).
+  {
+    // n_predict=1 evaluates only the prompt and samples 1 token without feeding it back to decode.
+    INKLING_CHK(ctx, committed_decode_tokens_for_emitted(1u) == 0u);
+    const ContextLengthAccounting one_out =
+        compute_context_length_accounting(260u, committed_decode_tokens_for_emitted(1u), 1u);
+    INKLING_CHK(ctx, one_out.decode_tokens_fed == 0u);
+    INKLING_CHK(ctx, one_out.emitted_tokens == 1u);
+    INKLING_CHK(ctx, one_out.committed_kv_tokens == 260u);
+    INKLING_CHK(ctx, one_out.total_sequence_length_including_final_emitted == 261u);
+
+    // n_predict=0 feeds and emits 0 decode tokens.
+    INKLING_CHK(ctx, committed_decode_tokens_for_emitted(0u) == 0u);
+    const ContextLengthAccounting zero_out =
+        compute_context_length_accounting(44u, committed_decode_tokens_for_emitted(0u), 0u);
+    INKLING_CHK(ctx, zero_out.committed_kv_tokens == 44u);
+    INKLING_CHK(ctx, zero_out.total_sequence_length_including_final_emitted == 44u);
+
+    // Multi-step decode feeds (emitted - 1) tokens: final emitted token is not fed into KV.
+    const ContextLengthAccounting gal_4k =
+        compute_context_length_accounting(260u, committed_decode_tokens_for_emitted(8u), 8u);
+    INKLING_CHK(ctx, gal_4k.decode_tokens_fed == 7u);
+    INKLING_CHK(ctx, gal_4k.committed_kv_tokens == 267u);
+    INKLING_CHK(ctx, gal_4k.total_sequence_length_including_final_emitted == 268u);
+
+    const ContextLengthAccounting gal_8k_16k =
+        compute_context_length_accounting(128u, committed_decode_tokens_for_emitted(8u), 8u);
+    INKLING_CHK(ctx, gal_8k_16k.committed_kv_tokens == 135u);
+    INKLING_CHK(ctx, gal_8k_16k.total_sequence_length_including_final_emitted == 136u);
+
+    INKLING_CHK(ctx, compute_context_length_accounting(
+                         3840u, committed_decode_tokens_for_emitted(4u), 4u)
+                         .committed_kv_tokens == 3843u);
+    INKLING_CHK(ctx, compute_context_length_accounting(
+                         7680u, committed_decode_tokens_for_emitted(4u), 4u)
+                         .committed_kv_tokens == 7683u);
+    INKLING_CHK(ctx, compute_context_length_accounting(
+                         15360u, committed_decode_tokens_for_emitted(4u), 4u)
+                         .committed_kv_tokens == 15363u);
+  }
+
   return ctx.res;
 }
 
