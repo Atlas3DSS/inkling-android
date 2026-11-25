@@ -1,0 +1,45 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer InBuf {
+    uint data[];
+} in_buf;
+
+layout(std430, binding = 1) buffer OutBuf {
+    uint out_words[];
+} out_buf;
+
+layout(push_constant) uniform PushConstants {
+    uint count;
+    uint work_iters;
+    uint seed;
+    uint reserved;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= 64u) {
+        return;
+    }
+
+    // Deterministic stride sum + optional busy work to prove real GPU execution
+    // overlaps host recycle check via timeline semaphore before signaling.
+    uint acc = pc.seed ^ (gid * 2654435761u);
+    uint n = pc.count;
+    if (n > 0u) {
+        for (uint idx = gid; idx < n; idx += 64u) {
+            uint v = in_buf.data[idx];
+            acc = (acc * 1664525u + 1013904223u) ^ v;
+        }
+    }
+
+    uint spin = acc;
+    for (uint it = 0u; it < pc.work_iters; ++it) {
+        spin = (spin * 2246822519u + 3266489917u) ^ (it + 1u);
+    }
+    // Keep dependency on spin without altering data checksum when work_iters == 0,
+    // or verify deterministically using exact same recurrence on host.
+    out_buf.out_words[gid] = acc;
+    out_buf.out_words[gid + 64u] = spin;
+}

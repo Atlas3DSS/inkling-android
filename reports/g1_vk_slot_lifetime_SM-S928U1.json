@@ -1,0 +1,23 @@
+{
+  "passed": true,
+  "device_name": "Adreno (TM) 750",
+  "max_storage_buffer_range": 134217728,
+  "non_coherent_atom_size": 1,
+  "ext_memory_budget": false,
+  "timeline_semaphore_supported": true,
+  "mem_available_bytes": 3240325120,
+  "checks": {
+    "t1_timeline_during_dispatch": 0,
+    "t1_blocked_while_inflight": true,
+    "t1_post_wait_recycle_ok": true,
+    "t1_checksum_pack_a_ok": true,
+    "t1_checksum_reload_ok": true,
+    "t2_multi_range_192mib_under_128mib_ok": true,
+    "t3_heap_budget_admit_ok": true,
+    "t3_heap_budget_reject_ok": true,
+    "t4_delayed_io_cancel_join_ok": true,
+    "t4_switch_blocked_while_gpu_busy": true,
+    "t4_switch_after_wait_ok": true,
+    "t4_pack_b_checksum_ok": true
+  }
+}

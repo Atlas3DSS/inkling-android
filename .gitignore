@@ -1,4 +1,7 @@
 native/build*/
+build-g1-*/
+third_party/
+reports/*.tmp
 android/.gradle/
 android/.kotlin/
 android/local.properties

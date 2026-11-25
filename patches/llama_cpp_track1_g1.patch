@@ -1,0 +1,1577 @@
+diff --git a/ggml/include/ggml-vulkan.h b/ggml/include/ggml-vulkan.h
+index ed5ea5f..71d3630 100644
+--- a/ggml/include/ggml-vulkan.h
++++ b/ggml/include/ggml-vulkan.h
+@@ -24,6 +24,9 @@ GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type(voi
+ 
+ GGML_BACKEND_API ggml_backend_reg_t ggml_backend_vk_reg(void);
+ 
++GGML_BACKEND_API size_t ggml_backend_vk_get_max_storage_buffer_range(ggml_backend_t backend);
++GGML_BACKEND_API size_t ggml_backend_vk_get_prealloc_bytes(ggml_backend_t backend);
++
+ #ifdef  __cplusplus
+ }
+ #endif
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index a9d60d6..872366a 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -16449,6 +16449,34 @@ bool ggml_backend_is_vk(ggml_backend_t backend) {
+     return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_vk_guid());
+ }
+ 
++size_t ggml_backend_vk_get_max_storage_buffer_range(ggml_backend_t backend) {
++    if (!ggml_backend_is_vk(backend)) {
++        return SIZE_MAX;
++    }
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *) backend->context;
++    if (!ctx || !ctx->device) {
++        return SIZE_MAX;
++    }
++    return (size_t) ctx->device->properties.limits.maxStorageBufferRange;
++}
++
++size_t ggml_backend_vk_get_prealloc_bytes(ggml_backend_t backend) {
++    if (!ggml_backend_is_vk(backend)) {
++        return 0;
++    }
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *) backend->context;
++    if (!ctx) {
++        return 0;
++    }
++    size_t total = 0;
++    if (ctx->prealloc_x) total += ctx->prealloc_x->size;
++    if (ctx->prealloc_y) total += ctx->prealloc_y->size;
++    if (ctx->prealloc_split_k) total += ctx->prealloc_split_k->size;
++    if (ctx->prealloc_add_rms_partials) total += ctx->prealloc_add_rms_partials->size;
++    if (ctx->sync_staging) total += ctx->sync_staging->size;
++    return total;
++}
++
+ int ggml_backend_vk_get_device_count() {
+     return ggml_vk_get_device_count();
+ }
+@@ -17479,6 +17507,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+     if (strcmp(name, "ggml_backend_fusion_set_enabled") == 0) {
+         return (void *) ggml_backend_vk_fusion_set_enabled;
+     }
++    if (strcmp(name, "ggml_backend_vk_get_max_storage_buffer_range") == 0) {
++        return (void *) ggml_backend_vk_get_max_storage_buffer_range;
++    }
++    if (strcmp(name, "ggml_backend_vk_get_prealloc_bytes") == 0) {
++        return (void *) ggml_backend_vk_get_prealloc_bytes;
++    }
+     return nullptr;
+ }
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
+index 911ceac..c91dcdf 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
+@@ -121,9 +121,16 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     return vec2(int(data_a[a_offset + ib].qs[iqs]), int(data_a[a_offset + ib].qs[iqs + 1]));
+ }
+ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+-    const i8vec2 v0 = unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2])).xy; // vec4 used due to #12147
+-    const i8vec2 v1 = unpack8(int32_t(data_a_packed16[a_offset + ib].qs[iqs/2 + 1])).xy;
+-    return vec4(v0.x, v0.y, v1.x, v1.y);
++    // Avoid OpBitcast %v4char (unpack8(int32_t(...))): Qualcomm Adreno proprietary compiler
++    // miscompiles v4char extract/signed-convert (reads byte 0 as u8 and byte 2 as lane 1).
++    const int32_t q0 = int32_t(data_a_packed16[a_offset + ib].qs[iqs/2]);
++    const int32_t q1 = int32_t(data_a_packed16[a_offset + ib].qs[iqs/2 + 1]);
++    return vec4(
++        float((q0 << 24) >> 24),
++        float(q0 >> 8),
++        float((q1 << 24) >> 24),
++        float(q1 >> 8)
++    );
+ }
+ #endif
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+index 4fcf7c1..47412e1 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
+@@ -99,9 +99,11 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
+ }
+ 
+ #define FA_DEQUANT4_Q8_0(BUF) {                                                                   \
+-    const i8vec2 v0 = unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2    ])).xy;               \
+-    const i8vec2 v1 = unpack8(int32_t(BUF.data[a_offset + ib].qs[iqs / 2 + 1])).xy;               \
+-    return FLOAT_TYPE(BUF.data[a_offset + ib].d) * FLOAT_TYPEV4(v0.x, v0.y, v1.x, v1.y);          \
++    const int32_t q0 = int32_t(BUF.data[a_offset + ib].qs[iqs / 2    ]);                          \
++    const int32_t q1 = int32_t(BUF.data[a_offset + ib].qs[iqs / 2 + 1]);                          \
++    return FLOAT_TYPE(BUF.data[a_offset + ib].d) * FLOAT_TYPEV4(                                  \
++        float((q0 << 24) >> 24), float(q0 >> 8),                                                  \
++        float((q1 << 24) >> 24), float(q1 >> 8));                                                 \
+ }
+ 
+ #define FA_DEQUANT4_IQ4_NL(BUF) {                                                                 \
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+index 588fb73..bbc5147 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+@@ -425,9 +425,14 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+         const uint iqs = idx & 0x07;
+ 
+         const float d = float(a_q8_0_p16.data[ib].d);
+-        const i8vec2 v0 = unpack8(int32_t(a_q8_0_p16.data[ib].qs[2*iqs])).xy; // vec4 used due to #12147
+-        const i8vec2 v1 = unpack8(int32_t(a_q8_0_p16.data[ib].qs[2*iqs + 1])).xy;
+-        const vec4 v = vec4(v0.x, v0.y, v1.x, v1.y) * d;
++        const int32_t q0 = int32_t(a_q8_0_p16.data[ib].qs[2*iqs]);
++        const int32_t q1 = int32_t(a_q8_0_p16.data[ib].qs[2*iqs + 1]);
++        const vec4 v = vec4(
++            float((q0 << 24) >> 24),
++            float(q0 >> 8),
++            float((q1 << 24) >> 24),
++            float(q1 >> 8)
++        ) * d;
+ 
+         store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
+         store_a(col, k_pair + 1, FLOAT_TYPEV2(v.zw));
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 426c487..6c225ed 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -20,6 +20,7 @@ set(LLAMA_CORE_SOURCES
+     llama-graph.cpp
+     llama-hparams.cpp
+     llama-impl.cpp
++    llama-inkling-disk.cpp
+     llama-io.cpp
+     llama-kv-cache.cpp
+     llama-kv-cache-iswa.cpp
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index ea41283..526d45a 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -4,6 +4,7 @@
+ #include "llama-arch.h"
+ #include "llama-graph.h"
+ #include "llama-impl.h"
++#include "llama-inkling-disk.h"
+ #include "llama-batch.h"
+ #include "llama-io.h"
+ #include "llama-memory.h"
+@@ -3165,6 +3166,8 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+ 
+     const int64_t n_expert    = src->ne[2];
+     const size_t  expert_size = src->nb[2];
++    const bool    src_is_disk = ggml_backend_buffer_is_inkling_disk(src->buffer);
++    std::vector<uint8_t> disk_scratch;
+ 
+     if (ids != st.ids || (int64_t) st.used.size() != n_expert) {
+         st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
+@@ -3203,7 +3206,17 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+                 continue;
+             }
+             if (next < e) {
+-                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
++                const size_t off = (size_t) next * expert_size;
++                const size_t sz  = (size_t) (e - next) * expert_size;
++                if (src_is_disk) {
++                    disk_scratch.resize(sz);
++                    if (!ggml_inkling_disk_read_tensor_range(src, off, sz, disk_scratch.data())) {
++                        GGML_ABORT("INKLING_DISK_MOE: sched_copy_experts failed for '%s'", src->name);
++                    }
++                    ggml_backend_tensor_set(dst, disk_scratch.data(), off, sz);
++                } else {
++                    ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + off, off, sz);
++                }
+             }
+             e   += n;
+             next = e;
+@@ -3214,7 +3227,15 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
+         const size_t size    = (last + 1 - next)*expert_size + padding;
+         if (size > 0) {
+-            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++            if (src_is_disk) {
++                disk_scratch.resize(size);
++                if (!ggml_inkling_disk_read_tensor_range(src, offset, size, disk_scratch.data())) {
++                    GGML_ABORT("INKLING_DISK_MOE: sched_copy_experts tail failed for '%s'", src->name);
++                }
++                ggml_backend_tensor_set(dst, disk_scratch.data(), offset, size);
++            } else {
++                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++            }
+         }
+ 
+         first = last + 1;
+@@ -4155,6 +4176,111 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+     return ret;
+ }
+ 
++bool llama_context::inkling_get_stats(struct llama_inkling_ctx_stats_t * out) const {
++    if (!out) {
++        return false;
++    }
++    *out = {};
++    out->vk_max_storage_buffer_range = UINT64_MAX;
++
++    for (const auto & [buft, size] : model.memory_breakdown()) {
++        if (ggml_backend_buft_is_inkling_disk(buft)) {
++            continue;
++        }
++        ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
++        if (ggml_backend_buft_is_host(buft) ||
++            (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU)) {
++            out->model_ram_bytes += size;
++        } else {
++            out->model_vulkan_bytes += size;
++        }
++    }
++    for (const auto & [name, cur] : model.tensors_by_name) {
++        (void) name;
++        if (cur && cur->buffer && ggml_backend_buffer_is_inkling_disk(cur->buffer)) {
++            out->model_disk_declared_bytes += ggml_nbytes(cur);
++        }
++    }
++    if (memory) {
++        for (const auto & [buft, size] : memory->memory_breakdown()) {
++            (void) buft;
++            out->kv_memory_bytes += size;
++        }
++    }
++    if (moe_cache) {
++        size_t n_groups = 0;
++        size_t max_bank = 0;
++        int32_t min_slots = 0;
++        size_t total_banks = 0;
++        moe_cache->get_group_stats(&n_groups, &max_bank, &min_slots, &total_banks);
++        out->moe_cache_groups = n_groups;
++        out->moe_cache_max_bank_bytes = max_bank;
++        out->moe_cache_min_group_slots = min_slots;
++        for (const auto & [buft, size] : moe_cache->memory_breakdown()) {
++            (void) buft;
++            out->moe_cache_bytes += size;
++        }
++    }
++    for (const auto & backend_ptr : backends) {
++        ggml_backend_t bk = backend_ptr.get();
++        ggml_backend_dev_t dev = bk ? ggml_backend_get_device(bk) : nullptr;
++        const size_t sz = ggml_backend_sched_get_buffer_size(sched.get(), bk);
++        if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            out->compute_sched_cpu_bytes += sz;
++        } else {
++            out->compute_sched_vk_bytes += sz;
++        }
++        if (ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr) {
++            if (auto * fn = (size_t (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(
++                    reg, "ggml_backend_vk_get_max_storage_buffer_range")) {
++                const size_t r = fn(bk);
++                if (r != SIZE_MAX) {
++                    out->vk_max_storage_buffer_range = r;
++                }
++            }
++            if (auto * fn = (size_t (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(
++                    reg, "ggml_backend_vk_get_prealloc_bytes")) {
++                out->vk_prealloc_bytes += fn(bk);
++            }
++        }
++    }
++    const llm_graph_result * res = gf_res_prev_active;
++    if (!res && gf_res_prev[1] && gf_res_prev[1]->get_gf()) {
++        res = gf_res_prev[1].get();
++    }
++    if (!res && gf_res_prev[0] && gf_res_prev[0]->get_gf()) {
++        res = gf_res_prev[0].get();
++    }
++    if (!res) {
++        res = get_gf_res_reserve();
++    }
++    if (res) {
++        if (const ggml_cgraph * gf = res->get_gf()) {
++            ggml_cgraph * gf_mut = const_cast<ggml_cgraph *>(gf);
++            for (int i = 0; i < ggml_graph_n_nodes(gf_mut); ++i) {
++                const ggml_tensor * node = ggml_graph_node(gf_mut, i);
++                if (node && node->op == GGML_OP_MUL_MAT_ID) {
++                    out->n_mul_mat_id_total++;
++                    ggml_backend_t bk = ggml_backend_sched_get_tensor_backend(sched.get(), const_cast<ggml_tensor *>(node));
++                    ggml_backend_dev_t dev = bk ? ggml_backend_get_device(bk) : nullptr;
++                    if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                        out->n_mul_mat_id_cpu++;
++                    } else if (bk != nullptr) {
++                        out->n_mul_mat_id_vk++;
++                    }
++                }
++            }
++        }
++    }
++    return true;
++}
++
++bool llama_inkling_context_get_stats(
++        const struct llama_context * ctx,
++        struct llama_inkling_ctx_stats_t * out) {
++    return ctx && out && ctx->inkling_get_stats(out);
++}
++
+ //
+ // training
+ //
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3e3921c..ceede3d 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -212,6 +212,7 @@ struct llama_context {
+     void perf_reset();
+ 
+     llama_memory_breakdown memory_breakdown() const;
++    bool inkling_get_stats(struct llama_inkling_ctx_stats_t * out) const;
+ 
+     //
+     // training
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 269b920..e86db0f 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1,6 +1,7 @@
+ #include "llama-graph.h"
+ 
+ #include "llama-impl.h"
++#include "llama-inkling-disk.h"
+ #include "llama-model.h"
+ #include "llama-moe-cache.h"
+ #include "llama-batch.h"
+@@ -2846,13 +2847,18 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
+     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
+     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
+     {
+-        embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
++        const bool disk_embd = tok_embd->buffer && ggml_backend_buffer_is_inkling_disk(tok_embd->buffer);
++        embd0 = disk_embd
++            ? ggml_inkling_disk_embd_custom_op(ctx0, tok_embd, inp->tokens)
++            : ggml_get_rows(ctx0, tok_embd, inp->tokens);
+         ggml_build_forward_order(gf, embd0);
+ 
+         embd1 = inp->embd;
+ 
+         if (has_mixed) {
+-            embd2 = ggml_get_rows(ctx0, tok_embd, inp->mixed_tokens);
++            embd2 = disk_embd
++                ? ggml_inkling_disk_embd_custom_op(ctx0, tok_embd, inp->mixed_tokens)
++                : ggml_get_rows(ctx0, tok_embd, inp->mixed_tokens);
+             ggml_build_forward_order(gf, embd2);
+         }
+     }
+diff --git a/src/llama-inkling-disk.cpp b/src/llama-inkling-disk.cpp
+new file mode 100644
+index 0000000..e76ee3c
+--- /dev/null
++++ b/src/llama-inkling-disk.cpp
+@@ -0,0 +1,370 @@
++#include "llama-inkling-disk.h"
++
++#include "../ggml/src/ggml-backend-impl.h"
++#include "llama-impl.h"
++
++#include <atomic>
++#include <cstring>
++#include <mutex>
++#include <stdexcept>
++#include <unordered_map>
++#include <vector>
++
++namespace {
++
++struct TensorSlice {
++  ggml_backend_buffer_t buffer = nullptr;
++  uint64_t file_offset = 0;
++  size_t file_bytes = 0;
++};
++
++struct InklingDiskState {
++  std::mutex mu;
++  std::unordered_map<const ggml_tensor *, TensorSlice> slices;
++  ggml_inkling_disk_io_i io{};
++  bool has_io = false;
++  size_t max_bank_bytes = 0;
++  int32_t moe_min_slots = 32;
++};
++
++InklingDiskState & disk_state() {
++  static InklingDiskState st;
++  return st;
++}
++
++struct InklingDiskBufferCtx {
++  size_t declared_bytes = 0;
++  std::vector<const ggml_tensor *> owned_tensors;
++};
++
++const char * inkling_disk_buft_get_name(ggml_backend_buffer_type_t buft) {
++  (void) buft;
++  return "INKLING_DISK_MOE";
++}
++
++size_t inkling_disk_buft_get_alignment(ggml_backend_buffer_type_t buft) {
++  (void) buft;
++  return 32;
++}
++
++size_t inkling_disk_buft_get_max_size(ggml_backend_buffer_type_t buft) {
++  (void) buft;
++  return SIZE_MAX;
++}
++
++bool inkling_disk_buft_is_host(ggml_backend_buffer_type_t buft) {
++  (void) buft;
++  return true;
++}
++
++void inkling_disk_buf_free(ggml_backend_buffer_t buffer) {
++  auto * ctx = static_cast<InklingDiskBufferCtx *>(buffer->context);
++  if (ctx) {
++    auto & st = disk_state();
++    std::lock_guard<std::mutex> lk(st.mu);
++    for (const ggml_tensor * t : ctx->owned_tensors) {
++      st.slices.erase(t);
++    }
++    delete ctx;
++    buffer->context = nullptr;
++  }
++}
++
++void inkling_disk_buf_clear(ggml_backend_buffer_t buffer, uint8_t value) {
++  (void) buffer;
++  (void) value;
++}
++
++void inkling_disk_buf_memset(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
++  (void) buffer;
++  (void) tensor;
++  (void) value;
++  (void) offset;
++  (void) size;
++}
++
++void inkling_disk_buf_set(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
++  (void) buffer;
++  (void) tensor;
++  (void) data;
++  (void) offset;
++  (void) size;
++  GGML_ABORT("INKLING_DISK_MOE buffer is read-only");
++}
++
++void inkling_disk_buf_get(ggml_backend_buffer_t buffer, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
++  (void) buffer;
++  if (!ggml_inkling_disk_read_tensor_range(tensor, offset, size, data)) {
++    GGML_ABORT("INKLING_DISK_MOE: failed disk read for tensor '%s'", tensor ? tensor->name : "<null>");
++  }
++}
++
++ggml_backend_buffer_i inkling_disk_buf_iface = {
++  /* .free_buffer   = */ inkling_disk_buf_free,
++  /* .get_base      = */ nullptr,
++  /* .init_tensor   = */ nullptr,
++  /* .memset_tensor = */ inkling_disk_buf_memset,
++  /* .set_tensor    = */ inkling_disk_buf_set,
++  /* .get_tensor    = */ inkling_disk_buf_get,
++  /* .set_tensor_2d = */ nullptr,
++  /* .get_tensor_2d = */ nullptr,
++  /* .cpy_tensor    = */ nullptr,
++  /* .clear         = */ inkling_disk_buf_clear,
++  /* .reset         = */ nullptr,
++  /* .set_tensor_n  = */ nullptr,
++  /* .get_tensor_n  = */ nullptr,
++  /* .cpy_tensor_n  = */ nullptr,
++};
++
++ggml_backend_buffer_t inkling_disk_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
++  auto * ctx = new InklingDiskBufferCtx();
++  ctx->declared_bytes = size;
++  // Allocate 0 bytes of resident RAM; buffer->size == 0 accurately reflects zero RAM occupancy.
++  return ggml_backend_buffer_init(buft, inkling_disk_buf_iface, ctx, 0);
++}
++
++ggml_backend_buffer_t inkling_disk_buft_alloc_buffer_n(
++    ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors) {
++  auto * ctx = new InklingDiskBufferCtx();
++  ggml_backend_buffer_t buf = ggml_backend_buffer_init(buft, inkling_disk_buf_iface, ctx, 0);
++  if (!buf) {
++    delete ctx;
++    return nullptr;
++  }
++  ctx->owned_tensors.reserve(static_cast<size_t>(std::max(0, n_tensors)));
++  for (int i = 0; i < n_tensors; ++i) {
++    struct ggml_tensor * t = tensors[i];
++    if (!t) {
++      continue;
++    }
++    if (t->buffer == nullptr && t->view_src == nullptr) {
++      t->buffer = buf;
++      t->data = nullptr;
++      ctx->declared_bytes += ggml_nbytes(t);
++      ctx->owned_tensors.push_back(t);
++    } else if (t->view_src != nullptr && t->buffer == nullptr) {
++      t->buffer = t->view_src->buffer;
++      t->data = nullptr;
++    }
++  }
++  return buf;
++}
++
++ggml_backend_buffer_type_i inkling_disk_buft_iface = {
++  /* .get_name         = */ inkling_disk_buft_get_name,
++  /* .alloc_buffer     = */ inkling_disk_buft_alloc_buffer,
++  /* .alloc_buffer_n   = */ inkling_disk_buft_alloc_buffer_n,
++  /* .get_alignment    = */ inkling_disk_buft_get_alignment,
++  /* .get_max_size     = */ inkling_disk_buft_get_max_size,
++  /* .get_alloc_size   = */ nullptr,
++  /* .get_alloc_size_n = */ nullptr,
++  /* .is_host          = */ inkling_disk_buft_is_host,
++};
++
++ggml_backend_buffer_type inkling_disk_buft_singleton = {
++  /* .iface   = */ inkling_disk_buft_iface,
++  /* .device  = */ nullptr,
++  /* .context = */ nullptr,
++};
++
++void inkling_embd_custom_op(struct ggml_tensor * dst, int ith, int nth, void * userdata) {
++  (void) nth;
++  if (ith != 0) {
++    return;
++  }
++  const struct ggml_tensor * tok_embd = static_cast<const struct ggml_tensor *>(userdata);
++  const struct ggml_tensor * ids = dst->src[0];
++  GGML_ASSERT(tok_embd != nullptr);
++  GGML_ASSERT(ids != nullptr);
++  GGML_ASSERT(ids->type == GGML_TYPE_I32);
++  GGML_ASSERT(dst->type == GGML_TYPE_F32);
++  GGML_ASSERT(dst->ne[0] == tok_embd->ne[0]);
++  GGML_ASSERT(dst->ne[1] == ids->ne[0]);
++
++  const int64_t n_embd = tok_embd->ne[0];
++  const int64_t n_tokens = ids->ne[0];
++  const size_t row_bytes = ggml_row_size(tok_embd->type, n_embd);
++  std::vector<uint8_t> row_buf(row_bytes);
++
++  const ggml_to_float_t to_float = ggml_get_type_traits(tok_embd->type)->to_float;
++  if (tok_embd->type != GGML_TYPE_F32 && to_float == nullptr) {
++    GGML_ABORT("INKLING_DISK_MOE: no to_float converter for token_embd type %s", ggml_type_name(tok_embd->type));
++  }
++
++  for (int64_t r = 0; r < n_tokens; ++r) {
++    const int32_t token_id = *reinterpret_cast<const int32_t *>(
++        static_cast<const uint8_t *>(ids->data) + r * ids->nb[0]);
++    if (token_id < 0 || token_id >= tok_embd->ne[1]) {
++      GGML_ABORT("INKLING_DISK_MOE: token_id %d out of range [0, %lld)",
++                 token_id, static_cast<long long>(tok_embd->ne[1]));
++    }
++    const size_t tensor_offs = static_cast<size_t>(token_id) * tok_embd->nb[1];
++    if (!ggml_inkling_disk_read_tensor_range(tok_embd, tensor_offs, row_bytes, row_buf.data())) {
++      GGML_ABORT("INKLING_DISK_MOE: failed reading token_embd row %d", token_id);
++    }
++    float * out_row = reinterpret_cast<float *>(static_cast<uint8_t *>(dst->data) + r * dst->nb[1]);
++    if (tok_embd->type == GGML_TYPE_F32) {
++      std::memcpy(out_row, row_buf.data(), row_bytes);
++    } else {
++      to_float(row_buf.data(), out_row, n_embd);
++    }
++  }
++}
++
++}  // namespace
++
++extern "C" {
++
++ggml_backend_buffer_type_t ggml_backend_inkling_disk_buffer_type(void) {
++  return &inkling_disk_buft_singleton;
++}
++
++bool ggml_backend_buft_is_inkling_disk(ggml_backend_buffer_type_t buft) {
++  return buft == &inkling_disk_buft_singleton;
++}
++
++bool ggml_backend_buffer_is_inkling_disk(ggml_backend_buffer_t buffer) {
++  return buffer != nullptr && buffer->buft == &inkling_disk_buft_singleton;
++}
++
++void ggml_inkling_disk_register_tensor_slice(
++    const struct ggml_tensor * tensor,
++    uint64_t file_offset,
++    size_t file_bytes) {
++  if (!tensor) {
++    return;
++  }
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  st.slices[tensor] = TensorSlice{tensor->buffer, file_offset, file_bytes};
++}
++
++bool ggml_inkling_disk_lookup_tensor_slice(
++    const struct ggml_tensor * tensor,
++    uint64_t * out_file_offset,
++    size_t * out_file_bytes) {
++  if (!tensor) {
++    return false;
++  }
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  auto it = st.slices.find(tensor);
++  if (it == st.slices.end()) {
++    return false;
++  }
++  if (out_file_offset) {
++    *out_file_offset = it->second.file_offset;
++  }
++  if (out_file_bytes) {
++    *out_file_bytes = it->second.file_bytes;
++  }
++  return true;
++}
++
++size_t ggml_inkling_disk_buffer_declared_bytes(ggml_backend_buffer_t buffer) {
++  if (!ggml_backend_buffer_is_inkling_disk(buffer) || !buffer->context) {
++    return 0;
++  }
++  return static_cast<const InklingDiskBufferCtx *>(buffer->context)->declared_bytes;
++}
++
++void ggml_inkling_disk_set_io(const struct ggml_inkling_disk_io_i * io) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  if (io) {
++    st.io = *io;
++    st.has_io = (io->read_range != nullptr);
++  } else {
++    st.io = {};
++    st.has_io = false;
++  }
++}
++
++bool ggml_inkling_disk_get_io(struct ggml_inkling_disk_io_i * out_io) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  if (!st.has_io) {
++    return false;
++  }
++  if (out_io) {
++    *out_io = st.io;
++  }
++  return true;
++}
++
++void ggml_inkling_disk_set_max_bank_bytes(size_t max_bytes) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  st.max_bank_bytes = max_bytes;
++}
++
++size_t ggml_inkling_disk_get_max_bank_bytes(void) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  return st.max_bank_bytes;
++}
++
++void ggml_inkling_disk_set_moe_min_slots(int32_t min_slots) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  st.moe_min_slots = min_slots > 0 ? min_slots : 8;
++}
++
++int32_t ggml_inkling_disk_get_moe_min_slots(void) {
++  auto & st = disk_state();
++  std::lock_guard<std::mutex> lk(st.mu);
++  return st.moe_min_slots;
++}
++
++bool ggml_inkling_disk_read_tensor_range(
++    const struct ggml_tensor * tensor,
++    size_t tensor_offset,
++    size_t nbytes,
++    void * dst) {
++  if (nbytes == 0) {
++    return true;
++  }
++  uint64_t base_offset = 0;
++  size_t total_bytes = 0;
++  ggml_inkling_disk_io_i io_copy{};
++  bool have_io = false;
++  {
++    auto & st = disk_state();
++    std::lock_guard<std::mutex> lk(st.mu);
++    auto it = st.slices.find(tensor);
++    if (it == st.slices.end()) {
++      return false;
++    }
++    base_offset = it->second.file_offset;
++    total_bytes = it->second.file_bytes;
++    io_copy = st.io;
++    have_io = st.has_io && io_copy.read_range != nullptr;
++  }
++  if (!have_io || tensor_offset > total_bytes || nbytes > total_bytes - tensor_offset) {
++    return false;
++  }
++  return io_copy.read_range(io_copy.user_data, base_offset + tensor_offset, nbytes, dst);
++}
++
++struct ggml_tensor * ggml_inkling_disk_embd_custom_op(
++    struct ggml_context * ctx0,
++    struct ggml_tensor * tok_embd,
++    struct ggml_tensor * token_ids) {
++  GGML_ASSERT(tok_embd != nullptr);
++  GGML_ASSERT(token_ids != nullptr);
++  struct ggml_tensor * args[1] = {token_ids};
++  return ggml_custom_4d(
++      ctx0,
++      GGML_TYPE_F32,
++      tok_embd->ne[0],
++      token_ids->ne[0],
++      1,
++      1,
++      args,
++      1,
++      inkling_embd_custom_op,
++      1,
++      static_cast<void *>(tok_embd));
++}
++
++}  // extern "C"
+diff --git a/src/llama-inkling-disk.h b/src/llama-inkling-disk.h
+new file mode 100644
+index 0000000..e1a8f92
+--- /dev/null
++++ b/src/llama-inkling-disk.h
+@@ -0,0 +1,126 @@
++#pragma once
++
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct llama_context;
++
++struct llama_inkling_ctx_stats_t {
++  uint64_t model_ram_bytes;
++  uint64_t model_vulkan_bytes;
++  uint64_t model_disk_declared_bytes;
++  uint64_t kv_memory_bytes;
++  uint64_t moe_cache_bytes;
++  uint64_t moe_cache_groups;
++  uint64_t moe_cache_max_bank_bytes;
++  int32_t moe_cache_min_group_slots;
++  int32_t padding0;
++  uint64_t compute_sched_cpu_bytes;
++  uint64_t compute_sched_vk_bytes;
++  uint64_t vk_prealloc_bytes;
++  uint64_t vk_max_storage_buffer_range;
++  uint32_t n_mul_mat_id_total;
++  uint32_t n_mul_mat_id_vk;
++  uint32_t n_mul_mat_id_cpu;
++  uint32_t padding1;
++};
++
++// Opaque disk-backed streaming weight buffer type ("INKLING_DISK_MOE").
++// Allocates 0 bytes of tensor weight RAM; reads tensor/expert slices lazily
++// through verified opened-fd callbacks.
++GGML_API ggml_backend_buffer_type_t ggml_backend_inkling_disk_buffer_type(void);
++
++GGML_API bool ggml_backend_buft_is_inkling_disk(ggml_backend_buffer_type_t buft);
++GGML_API bool ggml_backend_buffer_is_inkling_disk(ggml_backend_buffer_t buffer);
++
++// Tracks disk tensor byte ranges without resident host allocations.
++GGML_API void ggml_inkling_disk_register_tensor_slice(
++    const struct ggml_tensor * tensor,
++    uint64_t file_offset,
++    size_t file_bytes);
++
++GGML_API bool ggml_inkling_disk_lookup_tensor_slice(
++    const struct ggml_tensor * tensor,
++    uint64_t * out_file_offset,
++    size_t * out_file_bytes);
++
++GGML_API size_t ggml_inkling_disk_buffer_declared_bytes(ggml_backend_buffer_t buffer);
++
++struct ggml_inkling_disk_io_i {
++  // Reads [file_offset, file_offset + nbytes) into dst from the pinned file handle.
++  bool (*read_range)(void * user_data, uint64_t file_offset, size_t nbytes, void * dst);
++
++  // Stages contiguous missing experts from disk into dst_bank at dst_offset_bytes.
++  // If backend != NULL, uploads to GPU buffer via ggml_backend_tensor_set_async
++  // (respecting StagingRingController I/O + GPU timeline fences). If backend == NULL,
++  // copies directly into CPU host dst_bank->data.
++  bool (*stage_moe_experts)(
++      void * user_data,
++      int32_t layer_id,
++      int32_t group_id,
++      int32_t expert_begin,
++      int32_t n_experts,
++      uint64_t file_offset,
++      size_t nbytes,
++      struct ggml_tensor * dst_bank,
++      size_t dst_offset_bytes,
++      ggml_backend_t backend,
++      int32_t ring_slot_begin,
++      int64_t step_seq);
++
++  // Records logical MoE cache hits/misses/slot transitions for runtime telemetry.
++  void (*record_moe_stats)(
++      void * user_data,
++      int32_t layer_id,
++      size_t hits,
++      size_t misses,
++      size_t cold_fetches,
++      uint64_t step_seq);
++
++  void * user_data;
++};
++
++GGML_API void ggml_inkling_disk_set_io(const struct ggml_inkling_disk_io_i * io);
++GGML_API bool ggml_inkling_disk_get_io(struct ggml_inkling_disk_io_i * out_io);
++
++// Sets an explicit cap on per-bank tensor allocation bytes in llama_moe_cache
++// (0 = query backend limit automatically; <= 127 MiB on Adreno 750).
++GGML_API void ggml_inkling_disk_set_max_bank_bytes(size_t max_bytes);
++GGML_API size_t ggml_inkling_disk_get_max_bank_bytes(void);
++
++// Sets minimum per-group slots targeted during MoE cache allocation (default 32
++// so n_ubatch <= 4 always fits cleanly without uncached full-tensor fallback).
++GGML_API void ggml_inkling_disk_set_moe_min_slots(int32_t min_slots);
++GGML_API int32_t ggml_inkling_disk_get_moe_min_slots(void);
++
++// Reads [tensor_offset, tensor_offset + nbytes) from disk for a tensor allocated
++// inside INKLING_DISK_MOE.
++GGML_API bool ggml_inkling_disk_read_tensor_range(
++    const struct ggml_tensor * tensor,
++    size_t tensor_offset,
++    size_t nbytes,
++    void * dst);
++
++// Builds a CPU GGML_OP_CUSTOM node that fetches requested rows from a disk-backed
++// embedding table (`tok_embd` on INKLING_DISK_MOE) into F32 [ne0, n_tokens].
++GGML_API struct ggml_tensor * ggml_inkling_disk_embd_custom_op(
++    struct ggml_context * ctx0,
++    struct ggml_tensor * tok_embd,
++    struct ggml_tensor * token_ids);
++
++// Reads full live memory breakdown, compute buffer sizes, Vulkan preallocs, and
++// MUL_MAT_ID backend assignment counts from a live llama_context.
++bool llama_inkling_context_get_stats(
++    const struct llama_context * ctx,
++    struct llama_inkling_ctx_stats_t * out);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 808fb44..91f267f 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1,5 +1,7 @@
+ #include "llama-model-loader.h"
+ 
++#include "llama-inkling-disk.h"
++
+ #include "ggml-alloc.h"
+ #include "ggml.h"
+ #include "gguf.h"
+@@ -1658,6 +1660,34 @@ bool llama_model_loader::load_all_data(
+     }
+     GGML_ASSERT(size_data != 0 && "call init_mappings() first");
+ 
++    if (!bufs.empty() && ggml_backend_buffer_is_inkling_disk(bufs[0])) {
++        for (struct ggml_tensor * cur = ggml_get_first_tensor(ctx); cur != NULL; cur = ggml_get_next_tensor(ctx, cur)) {
++            const auto * weight = get_weight(ggml_get_name(cur));
++            if (weight == nullptr) {
++                continue;
++            }
++            const size_t n_size = ggml_nbytes(cur);
++            ggml_inkling_disk_register_tensor_slice(cur, weight->offs, n_size);
++            size_done += n_size;
++        }
++        if (size_done >= size_data) {
++            if (use_mmap) {
++                for (uint32_t idx = 0; idx < mappings.size(); idx++) {
++                    const auto & mmap_used = mmaps_used.at(idx);
++                    auto & mapping = mappings.at(idx);
++                    mapping->unmap_fragment(0, mmap_used.first);
++                    if (mmap_used.second != 0) {
++                        mapping->unmap_fragment(mmap_used.second, mapping->size());
++                    }
++                }
++            }
++            if (progress_callback) {
++                return progress_callback(1.0f, progress_callback_user_data);
++            }
++        }
++        return true;
++    }
++
+     std::vector<std::future<std::pair<ggml_tensor *, bool>>> validation_result;
+ 
+     // 4 staging buffers for async uploads, each sized 1MB seems to be a good default for single NVMe drives.
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 4c77f6f..30d9a58 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -7,6 +7,7 @@
+ #include "llama-mmap.h"
+ #include "llama-cparams.h"
+ #include "llama-model-loader.h"
++#include "llama-inkling-disk.h"
+ 
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
+@@ -2084,7 +2085,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft && !ggml_backend_buft_is_inkling_disk(buft)) {
+             GGML_ASSERT(!ml.no_alloc);
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index ba35af0..b752bb8 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -2,16 +2,19 @@
+ 
+ #include "llama-graph.h"
+ #include "llama-impl.h"
++#include "llama-inkling-disk.h"
+ #include "llama-memory.h"
+ #include "llama-model.h"
+ 
+ #include "ggml-cpp.h"
+ 
+ #include <algorithm>
++#include <climits>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
+ #include <stdexcept>
+ #include <unordered_map>
+ #include <vector>
+@@ -323,6 +326,8 @@ struct llama_moe_cache::impl {
+     struct device {
+         ggml_backend_t backend;
+         ggml_backend_buffer_type_t buft;
++        bool is_cpu = false;
++        size_t max_bank_bytes = SIZE_MAX;
+         size_t host_bytes = 0; // host experts of the layers it caches
+         double split = 0.0;    // share of the budget
+ 
+@@ -339,18 +344,28 @@ struct llama_moe_cache::impl {
+         std::vector<int32_t> layers;
+         std::vector<ggml_tensor *> banks; // device storage of all slots, one per expert tensor
+         size_t host_bytes = 0;
++        size_t total_bank_bytes = 0;
++        size_t max_single_bank_bytes = 0;
+         int32_t n_slots = 0;
+         moe_cache_lru lru;
+     };
+ 
++    struct cpu_stage_arg {
++        impl * self = nullptr;
++        int32_t il = -1;
++    };
++
+     struct layer {
+         int32_t ig = -1;                    // -1 if the layer is not cached
++        int32_t phys_il = -1;               // canonical physical layer sharing identical host expert weights
++        int32_t n_used = 0;
+         ggml_tensor * slot_map = nullptr;   // I32 [1, n_expert] in host memory
+         ggml_tensor * slot_map_cpu = nullptr; // looked up in place of slot_map by the graphs with a CPU part, if cpu_share > 0, its data is not used
+         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
+         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
+         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
+         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
++        std::unique_ptr<cpu_stage_arg> stage_arg;
+     };
+ 
+     struct binding {
+@@ -369,6 +384,7 @@ struct llama_moe_cache::impl {
+     static constexpr int64_t max_batch = 32;
+ 
+     int32_t n_expert_used;
++    size_t n_total_experts_model = 0;
+ 
+     stats stats_small; // up to 8 tokens per ubatch
+     stats stats_large;
+@@ -380,6 +396,8 @@ struct llama_moe_cache::impl {
+     std::unordered_map<const ggml_tensor *, binding> bindings; // host experts -> cached experts
+     std::unordered_map<const ggml_tensor *, std::pair<int32_t, bool>> layer_of; // slot map -> layer, and if the graph that looks it up has a CPU part
+ 
++    std::mutex stage_mu;
++    uint64_t step_seq = 0;
+     std::vector<int32_t> ids;
+     std::vector<moe_cache_lru::fill> fills;
+     std::vector<moe_cache_lru::fill> cpu;
+@@ -407,10 +425,41 @@ struct llama_moe_cache::impl {
+                 auto & d = devices.emplace_back();
+                 d.backend = backends[i];
+                 d.buft    = bufts[i];
++                d.is_cpu  = false;
++                if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backends[i]))) {
++                    if (auto * fn = (size_t (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(
++                            reg, "ggml_backend_vk_get_max_storage_buffer_range")) {
++                        const size_t vk_range = fn(d.backend);
++                        if (vk_range != SIZE_MAX) {
++                            // Keep strictly inside single storage-buffer descriptor range (128 MiB on Adreno 750)
++                            d.max_bank_bytes = vk_range > 1048576 ? (vk_range - 1048576) : vk_range;
++                        }
++                    }
++                }
++                if (const size_t cap = ggml_inkling_disk_get_max_bank_bytes(); cap > 0) {
++                    d.max_bank_bytes = std::min(d.max_bank_bytes, cap);
++                }
+             }
+         }
+         if (devices.empty()) {
+-            throw std::runtime_error("MoE cache requires a GPU backend");
++            for (size_t i = 0; i < backends.size(); ++i) {
++                const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
++                if (dev_type == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                    auto & d = devices.emplace_back();
++                    d.backend = backends[i];
++                    d.buft    = ggml_backend_dev_buffer_type(ggml_backend_get_device(backends[i]));
++                    d.is_cpu  = true;
++                    d.max_bank_bytes = ggml_inkling_disk_get_max_bank_bytes() > 0
++                        ? ggml_inkling_disk_get_max_bank_bytes() : SIZE_MAX;
++                }
++            }
++        }
++        if (devices.empty()) {
++            throw std::runtime_error("MoE cache requires a GPU or CPU backend");
++        }
++        for (size_t il = 0; il < layers.size(); ++il) {
++            layers[il].n_used = (int32_t) model.hparams.n_expert_used(il);
++            layers[il].stage_arg = std::make_unique<cpu_stage_arg>(cpu_stage_arg{this, (int32_t) il});
+         }
+         if (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
+             throw std::runtime_error("MoE cache does not support tensor parallelism");
+@@ -420,15 +469,34 @@ struct llama_moe_cache::impl {
+         }
+ 
+         // only cache layers that keep all of their experts in host memory, on the device the layer is assigned to
++        // Looped architectures (e.g. inkling2_loop) alias model.layers[il] to earlier physical layers sharing
++        // identical host expert tensor pointers. Canonicalize to one physical entry per tensor set so
++        // bindings[w], LRU slots, and banks are shared safely without overwrite or triple-counting across passes.
+         for (size_t il = 0; il < model.layers.size(); ++il) {
+             auto experts = llama_moe_cache_layer_experts(model.layers[il]);
+             if (experts.empty() || !std::all_of(experts.begin(), experts.end(), llama_moe_cache_is_host_weight)) {
+                 continue;
+             }
++            int32_t existing_phys = -1;
++            for (size_t prev = 0; prev < il; ++prev) {
++                if (layers[prev].phys_il == (int32_t) prev && layers[prev].experts == experts) {
++                    existing_phys = (int32_t) prev;
++                    break;
++                }
++            }
++            if (existing_phys >= 0) {
++                if (model.dev_layer(existing_phys) == model.dev_layer(il)) {
++                    layers[il].phys_il = existing_phys;
++                    layers[il].experts = std::move(experts);
++                }
++                continue;
++            }
+             const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return ggml_backend_get_device(d.backend) == model.dev_layer(il); });
+             if (it_dev == devices.end()) {
+                 continue;
+             }
++            layers[il].phys_il = (int32_t) il;
++            layers[il].experts = experts;
+             const int32_t id = (int32_t) (it_dev - devices.begin());
+             auto it = std::find_if(groups.begin(), groups.end(), [&](const group & g) { return g.id == id && llama_moe_cache_same_layout(g.ref, experts); });
+             if (it == groups.end()) {
+@@ -499,25 +567,157 @@ struct llama_moe_cache::impl {
+             }
+             write_trace_header(split_sum);
+         }
++        auto max_bank_tensor_size = [&](const group & g, int32_t n_slots) {
++            const size_t alignment = ggml_backend_buft_get_alignment(devices[g.id].buft);
++            size_t res = 0;
++            for (const ggml_tensor * t : g.ref) {
++                res = std::max(res, (size_t) GGML_PAD(t->nb[2]*(n_slots + n_zero + 1), alignment));
++            }
++            return res;
++        };
++        auto max_slots_for_bank_cap = [&](const group & g) -> int32_t {
++            const device & d = devices[g.id];
++            if (d.max_bank_bytes == SIZE_MAX) {
++                return INT32_MAX;
++            }
++            const size_t alignment = ggml_backend_buft_get_alignment(d.buft);
++            size_t max_nb2 = 0;
++            for (const ggml_tensor * t : g.ref) {
++                max_nb2 = std::max(max_nb2, (size_t) t->nb[2]);
++            }
++            if (max_nb2 == 0) {
++                return INT32_MAX;
++            }
++            const size_t aligned_cap = (d.max_bank_bytes / alignment) * alignment;
++            const int64_t raw_cap = (int64_t)(aligned_cap / max_nb2) - n_zero - 1;
++            int32_t cap = (int32_t) std::max<int64_t>(0, raw_cap);
++            while (cap > 0 && max_bank_tensor_size(g, cap) > d.max_bank_bytes) {
++                cap--;
++            }
++            return cap;
++        };
++
++        // Shard groups cleanly when per-tensor bank limit (e.g. Vulkan 128 MiB maxStorageBufferRange)
++        // is smaller than the group's budgeted ring share.
++        {
++            std::vector<group> sharded;
++            for (const group & g : groups) {
++                const device & d = devices[g.id];
++                const size_t raw_budget = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
++                const int32_t bank_cap = max_slots_for_bank_cap(g);
++                size_t sum_nb2 = 0;
++                for (const ggml_tensor * t : g.ref) {
++                    sum_nb2 += t->nb[2];
++                }
++                const size_t desired_slots = sum_nb2 > 0 ? raw_budget / sum_nb2 : 0;
++                if (bank_cap >= n_expert_used && bank_cap < INT32_MAX &&
++                    desired_slots > (size_t) bank_cap && g.layers.size() > 1) {
++                    const size_t n_sub = std::min<size_t>(
++                        g.layers.size(),
++                        (desired_slots + (size_t) bank_cap - 1) / (size_t) bank_cap);
++                    size_t offset = 0;
++                    for (size_t s = 0; s < n_sub; ++s) {
++                        const size_t cnt = (g.layers.size() - offset) / (n_sub - s);
++                        group sg;
++                        sg.id  = g.id;
++                        sg.ref = g.ref;
++                        sg.layers.assign(g.layers.begin() + offset, g.layers.begin() + offset + cnt);
++                        sg.host_bytes = (size_t) ((double) g.host_bytes * (double) cnt / (double) g.layers.size());
++                        sharded.push_back(std::move(sg));
++                        offset += cnt;
++                    }
++                } else {
++                    sharded.push_back(g);
++                }
++            }
++            groups = std::move(sharded);
++        }
++
+         std::vector<size_t> n_tensors(devices.size(), 0);
+         size_t n_tensors_host = 0;
+-        for (group & g : groups) {
+-            const device & d = devices[g.id];
+-            const int32_t n_expert  = g.ref[0]->ne[2];
+-            const size_t  budget    = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
+-            const int32_t max_slots = g.layers.size()*n_expert;
+-            while (g.n_slots < max_slots && alloc_size(g, g.n_slots + 1) <= budget) {
+-                g.n_slots++;
++        const int32_t target_min_slots = std::max(n_expert_used, ggml_inkling_disk_get_moe_min_slots());
++
++        for (size_t id = 0; id < devices.size(); ++id) {
++            const device & d = devices[id];
++            if (d.host_bytes == 0) {
++                continue;
++            }
++            const size_t dev_budget = (size_t) ((double) size * d.split / split_sum);
++            size_t floor_cost = 0;
++            bool floor_possible = true;
++            for (const group & g : groups) {
++                if (g.id != (int32_t) id) {
++                    continue;
++                }
++                const int32_t n_expert  = g.ref[0]->ne[2];
++                const int32_t max_slots = std::min<int32_t>((int32_t)(g.layers.size()*n_expert), max_slots_for_bank_cap(g));
++                if (max_slots < n_expert_used) {
++                    floor_possible = false;
++                    break;
++                }
++                const int32_t fslots = std::min(max_slots, target_min_slots);
++                floor_cost += alloc_size(g, fslots);
++            }
++
++            if (floor_possible && floor_cost <= dev_budget) {
++                const size_t rem_budget = dev_budget - floor_cost;
++                for (group & g : groups) {
++                    if (g.id != (int32_t) id) {
++                        continue;
++                    }
++                    const int32_t n_expert  = g.ref[0]->ne[2];
++                    const int32_t max_slots = std::min<int32_t>((int32_t)(g.layers.size()*n_expert), max_slots_for_bank_cap(g));
++                    g.n_slots = std::min(max_slots, target_min_slots);
++                    const size_t g_base = alloc_size(g, g.n_slots);
++                    const size_t g_extra = (size_t) ((double) rem_budget * g.host_bytes / d.host_bytes);
++                    while (g.n_slots < max_slots &&
++                           alloc_size(g, g.n_slots + 1) <= g_base + g_extra &&
++                           max_bank_tensor_size(g, g.n_slots + 1) <= d.max_bank_bytes) {
++                        g.n_slots++;
++                    }
++                }
++            } else {
++                for (group & g : groups) {
++                    if (g.id != (int32_t) id) {
++                        continue;
++                    }
++                    const int32_t n_expert  = g.ref[0]->ne[2];
++                    const size_t  budget    = (size_t) ((double) dev_budget * g.host_bytes / d.host_bytes);
++                    const int32_t max_slots = std::min<int32_t>((int32_t)(g.layers.size()*n_expert), max_slots_for_bank_cap(g));
++                    while (g.n_slots < max_slots &&
++                           alloc_size(g, g.n_slots + 1) <= budget &&
++                           max_bank_tensor_size(g, g.n_slots + 1) <= d.max_bank_bytes) {
++                        g.n_slots++;
++                    }
++                }
+             }
++        }
++
++        for (size_t ig = 0; ig < groups.size(); ++ig) {
++            group & g = groups[ig];
++            const int32_t n_expert = g.ref[0]->ne[2];
+             if (g.n_slots < n_expert_used) {
+                 LLAMA_LOG_WARN("%s: MoE cache budget is too small for %zu layers, they are not cached\n", __func__, g.layers.size());
+                 g.n_slots = 0;
+                 continue;
+             }
++            for (int32_t pil : g.layers) {
++                layers[pil].ig = (int32_t) ig;
++            }
++            g.total_bank_bytes      = alloc_size(g, g.n_slots);
++            g.max_single_bank_bytes = max_bank_tensor_size(g, g.n_slots);
+             g.lru.init(model.layers.size(), n_expert, g.n_slots);
+             n_tensors[g.id] += g.ref.size()*(1 + g.layers.size());
+             n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1); // slot maps and CPU map
+         }
++        for (size_t il = 0; il < layers.size(); ++il) {
++            if (layers[il].phys_il >= 0 && layers[il].phys_il != (int32_t) il) {
++                layers[il].ig = layers[layers[il].phys_il].ig;
++                if (layers[il].ig >= 0) {
++                    n_tensors_host += (n_zero > 0 ? 3 : 1);
++                }
++            }
++        }
+         if (n_tensors_host == 0) {
+             throw std::runtime_error("MoE cache is too small to hold the experts of one token");
+         }
+@@ -583,6 +783,28 @@ struct llama_moe_cache::impl {
+             }
+             devices[g.id].buf_size += alloc_size(g, g.n_slots);
+         }
++        // Each aliased logical layer gets its own host slot_map tensor so ggml_backend_sched
++        // never deduplicates host-weight copies across loop passes in the same graph.
++        for (size_t il = 0; il < layers.size(); ++il) {
++            layer & l = layers[il];
++            if (l.ig < 0 || l.phys_il < 0 || l.phys_il == (int32_t) il) {
++                continue;
++            }
++            const group & g = groups[l.ig];
++            l.slot_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
++            ggml_format_name(l.slot_map, "moe_cache.slot_map-%zu", il);
++            layer_of[l.slot_map] = { (int32_t) il, false };
++            buf_host_size += GGML_PAD(ggml_nbytes(l.slot_map), alignment_host);
++            if (n_zero > 0) {
++                l.slot_map_cpu = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
++                ggml_format_name(l.slot_map_cpu, "moe_cache.slot_map_cpu-%zu", il);
++                layer_of[l.slot_map_cpu] = { (int32_t) il, true };
++                buf_host_size += GGML_PAD(ggml_nbytes(l.slot_map_cpu), alignment_host);
++                l.cpu_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
++                ggml_format_name(l.cpu_map, "moe_cache.cpu_map-%zu", il);
++                buf_host_size += GGML_PAD(ggml_nbytes(l.cpu_map), alignment_host);
++            }
++        }
+ 
+         // with no_alloc, dummy buffers are attached so the memory use can still be measured, see llama_context::memory_breakdown
+         for (device & d : devices) {
+@@ -609,6 +831,12 @@ struct llama_moe_cache::impl {
+                     }
+                 }
+             }
++            for (size_t il = 0; il < layers.size(); ++il) {
++                if (layers[il].ig >= 0 && layers[il].phys_il != (int32_t) il && layers[il].slot_map != nullptr) {
++                    int32_t * slots = (int32_t *) layers[il].slot_map->data;
++                    std::fill(slots, slots + layers[il].slot_map->ne[1], groups[layers[il].ig].lru.empty);
++                }
++            }
+         }
+ 
+         // as weights, the ops that read the banks run on the device and the slot maps are copied with the copy callback
+@@ -641,6 +869,17 @@ struct llama_moe_cache::impl {
+         return devices[groups[layers[il].ig].id].backend;
+     }
+ 
++    bool is_cpu_layer(int32_t il) const {
++        if (il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
++            return false;
++        }
++        return devices[groups[layers[il].ig].id].is_cpu;
++    }
++
++    cpu_stage_arg * get_cpu_stage_arg(int32_t il) {
++        return layers[il].stage_arg.get();
++    }
++
+     // trace format, little endian: "MCT1", then u32 n_layer, n_expert_used, n_group
+     // per group: u32 device, n_expert, n_layers, the layers (u32), f64 split, split_sum, u64 group host bytes, device host bytes, alignment,
+     //            u32 n_tensors, the bytes of one expert of each tensor (u64)
+@@ -772,7 +1011,9 @@ struct llama_moe_cache::impl {
+         const int32_t il      = it->second.first;
+         const bool    has_cpu = it->second.second;
+         layer & l = layers[il];
+-        group & g = groups[l.ig];
++        const int32_t pil = l.phys_il >= 0 ? l.phys_il : il;
++        layer & pl = layers[pil];
++        group & g  = groups[pl.ig];
+ 
+         GGML_ASSERT(backend == devices[g.id].backend);
+ 
+@@ -806,19 +1047,19 @@ struct llama_moe_cache::impl {
+         ggml_backend_synchronize(backend);
+ 
+         if (trace != nullptr) {
+-            write_trace(il, n_used);
++            write_trace(pil, n_used);
+         }
+ 
+         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
+         const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+         auto n_cpu = [&](size_t n_miss) {
+-            const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
+-            l.cpu_acc = acc & 0xffff;
++            const uint64_t acc = (uint64_t) n_miss*share_q + pl.cpu_acc;
++            pl.cpu_acc = acc & 0xffff;
+             return (size_t) (acc >> 16);
+         };
+         size_t n_hit = 0;
+-        if (!g.lru.plan(il, ids.data(), ids.size(), sel->src[0]->ne[1], n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
+-            GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
++        if (!g.lru.plan(pil, ids.data(), ids.size(), sel->src[0]->ne[1], n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
++            GGML_ABORT("the MoE cache is too small for the experts selected in layer %d (phys %d)", il, pil);
+         }
+         if (has_cpu) {
+             int32_t * cpu_map = (int32_t *) l.cpu_map->data;
+@@ -832,22 +1073,57 @@ struct llama_moe_cache::impl {
+             }
+         }
+ 
+-        // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
++        // stage the missing experts, consecutive experts going to consecutive slots are uploaded together
++        ggml_inkling_disk_io_i io{};
++        const bool have_io = ggml_inkling_disk_get_io(&io);
++        std::vector<uint8_t> scratch;
+         size_t bytes = 0;
+-        for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+-            const ggml_tensor * w    = l.experts[ip];
++        const uint64_t seq = ++step_seq;
++        for (size_t ip = 0; ip < pl.experts.size(); ++ip) {
++            const ggml_tensor * w    = pl.experts[ip];
+             ggml_tensor       * bank = g.banks[ip];
+             const size_t expert_size = w->nb[2];
++            const bool is_disk = ggml_backend_buffer_is_inkling_disk(w->buffer);
++            uint64_t tensor_offs = 0;
++            size_t   tensor_sz   = 0;
++            if (is_disk && !ggml_inkling_disk_lookup_tensor_slice(w, &tensor_offs, &tensor_sz)) {
++                GGML_ABORT("INKLING_DISK_MOE: missing disk slice for tensor '%s'", w->name);
++            }
+             for (size_t i = 0; i < fills.size();) {
+                 size_t n = 1;
+                 while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
+                     n++;
+                 }
+-                ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
+-                bytes += n*expert_size;
++                const size_t dst_off   = (size_t) fills[i].slot   * expert_size;
++                const size_t src_off   = (size_t) fills[i].expert * expert_size;
++                const size_t run_bytes = n * expert_size;
++                if (is_disk) {
++                    if (have_io && io.stage_moe_experts) {
++                        if (!io.stage_moe_experts(
++                                io.user_data, pil, pl.ig,
++                                fills[i].expert, (int32_t) n,
++                                tensor_offs + src_off, run_bytes,
++                                bank, dst_off,
++                                backend, fills[i].slot, (int64_t) seq)) {
++                            GGML_ABORT("INKLING_DISK_MOE: stage_moe_experts failed layer=%d expert=%d", pil, fills[i].expert);
++                        }
++                    } else {
++                        scratch.resize(run_bytes);
++                        if (!ggml_inkling_disk_read_tensor_range(w, src_off, run_bytes, scratch.data())) {
++                            GGML_ABORT("INKLING_DISK_MOE: read_tensor_range failed layer=%d expert=%d", pil, fills[i].expert);
++                        }
++                        ggml_backend_tensor_set(bank, scratch.data(), dst_off, run_bytes);
++                    }
++                } else {
++                    ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + src_off, dst_off, run_bytes);
++                }
++                bytes += run_bytes;
+                 i += n;
+             }
+         }
++        if (have_io && io.record_moe_stats) {
++            io.record_moe_stats(io.user_data, pil, n_hit, fills.size() + cpu.size(), fills.size(), seq);
++        }
+ 
+         stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+         st.hits   += n_hit;
+@@ -856,11 +1132,104 @@ struct llama_moe_cache::impl {
+         st.bytes  += bytes;
+ 
+         // the next copy synchronizes the backend before it changes the slot map again
+-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        ggml_backend_tensor_set_async(backend, dst, pl.slot_map->data, 0, ggml_nbytes(pl.slot_map));
+ 
+         return true;
+     }
+ 
++    static void cpu_stage_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
++        (void) nth;
++        if (ith != 0) {
++            return;
++        }
++        auto * arg = static_cast<cpu_stage_arg *>(userdata);
++        arg->self->run_cpu_stage(arg->il, dst);
++    }
++
++    void run_cpu_stage(int32_t il, ggml_tensor * dst) {
++        std::lock_guard<std::mutex> lk(stage_mu);
++        const int32_t pil = layers[il].phys_il >= 0 ? layers[il].phys_il : il;
++        layer & l = layers[pil];
++        group & g = groups[l.ig];
++        const ggml_tensor * ids_t = dst->src[0];
++        GGML_ASSERT(ids_t != nullptr && ids_t->type == GGML_TYPE_I32);
++        GGML_ASSERT(ids_t->nb[0] == sizeof(int32_t));
++        const size_t n_ids = ggml_nelements(ids_t);
++        const int32_t n_used = l.n_used;
++        const int64_t n_tokens = n_used > 0 ? (int64_t)(n_ids / (size_t) n_used) : 0;
++
++        ids.resize(n_ids);
++        std::memcpy(ids.data(), ids_t->data, n_ids * sizeof(int32_t));
++
++        size_t n_hit = 0;
++        auto no_cpu_misses = [](size_t) -> size_t { return 0; };
++        if (!g.lru.plan(pil, ids.data(), ids.size(), n_tokens, n_used, 0, no_cpu_misses, fills, cpu, n_hit)) {
++            GGML_ABORT("the CPU MoE cache is too small for layer %d (phys %d)", il, pil);
++        }
++
++        ggml_inkling_disk_io_i io{};
++        const bool have_io = ggml_inkling_disk_get_io(&io);
++        std::vector<uint8_t> scratch;
++        size_t bytes = 0;
++        const uint64_t seq = ++step_seq;
++        for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++            const ggml_tensor * w    = l.experts[ip];
++            ggml_tensor       * bank = g.banks[ip];
++            const size_t expert_size = w->nb[2];
++            const bool is_disk = ggml_backend_buffer_is_inkling_disk(w->buffer);
++            uint64_t tensor_offs = 0;
++            size_t   tensor_sz   = 0;
++            if (is_disk && !ggml_inkling_disk_lookup_tensor_slice(w, &tensor_offs, &tensor_sz)) {
++                GGML_ABORT("INKLING_DISK_MOE: missing CPU disk slice for '%s'", w->name);
++            }
++            for (size_t i = 0; i < fills.size();) {
++                size_t n = 1;
++                while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
++                    n++;
++                }
++                const size_t dst_off   = (size_t) fills[i].slot   * expert_size;
++                const size_t src_off   = (size_t) fills[i].expert * expert_size;
++                const size_t run_bytes = n * expert_size;
++                if (is_disk) {
++                    if (have_io && io.stage_moe_experts) {
++                        if (!io.stage_moe_experts(
++                                io.user_data, pil, l.ig,
++                                fills[i].expert, (int32_t) n,
++                                tensor_offs + src_off, run_bytes,
++                                bank, dst_off,
++                                nullptr, fills[i].slot, (int64_t) seq)) {
++                            GGML_ABORT("INKLING_DISK_MOE: cpu stage_moe_experts failed layer=%d", pil);
++                        }
++                    } else {
++                        scratch.resize(run_bytes);
++                        if (!ggml_inkling_disk_read_tensor_range(w, src_off, run_bytes, scratch.data())) {
++                            GGML_ABORT("INKLING_DISK_MOE: cpu read_tensor_range failed layer=%d", pil);
++                        }
++                        std::memcpy(static_cast<uint8_t *>(bank->data) + dst_off, scratch.data(), run_bytes);
++                    }
++                } else {
++                    std::memcpy(static_cast<uint8_t *>(bank->data) + dst_off, static_cast<const uint8_t *>(w->data) + src_off, run_bytes);
++                }
++                bytes += run_bytes;
++                i += n;
++            }
++        }
++        if (have_io && io.record_moe_stats) {
++            io.record_moe_stats(io.user_data, pil, n_hit, fills.size(), fills.size(), seq);
++        }
++
++        stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
++        st.hits   += n_hit;
++        st.misses += fills.size();
++        st.bytes  += bytes;
++
++        int32_t * out_slots = static_cast<int32_t *>(dst->data);
++        const int32_t * slot_map = g.lru.slot_map[pil];
++        for (size_t k = 0; k < n_ids; ++k) {
++            out_slots[k] = slot_map[ids[k]];
++        }
++    }
++
+     void log_stats() const {
+         auto log = [](const char * name, const stats & st) {
+             const size_t n = st.hits + st.misses;
+@@ -926,7 +1295,10 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+ 
+     // the slot map is a host weight, so the scheduler starts a new split here and copies it with the copy callback
+     // the callback reads the selected experts, uploads the missing ones and updates the slot map
+-    ggml_tensor * slots = ggml_get_rows(ctx0, slot_map, ids); // [1, n_expert_used*n_tokens]
++    ggml_tensor * slots = pimpl->is_cpu_layer(il)
++        ? ggml_custom_4d(ctx0, GGML_TYPE_I32, 1, ggml_nelements(ids), 1, 1,
++                         &ids, 1, &impl::cpu_stage_op, 1, pimpl->get_cpu_stage_arg(il))
++        : ggml_get_rows(ctx0, slot_map, ids); // [1, n_expert_used*n_tokens]
+     if (!ggml_backend_supports_op(pimpl->backend(il), slots)) {
+         return {};
+     }
+@@ -982,3 +1354,27 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+     }
+     return res;
+ }
++
++void llama_moe_cache::get_group_stats(
++        size_t * out_num_groups,
++        size_t * out_max_bank_tensor_bytes,
++        int32_t * out_min_group_slots,
++        size_t * out_total_bank_bytes) const {
++    size_t n_active = 0;
++    size_t max_bank = 0;
++    int32_t min_slots = INT32_MAX;
++    size_t total_banks = 0;
++    for (const auto & g : pimpl->groups) {
++        if (g.n_slots <= 0) {
++            continue;
++        }
++        n_active++;
++        max_bank = std::max(max_bank, g.max_single_bank_bytes);
++        min_slots = std::min(min_slots, g.n_slots);
++        total_banks += g.total_bank_bytes;
++    }
++    if (out_num_groups) *out_num_groups = n_active;
++    if (out_max_bank_tensor_bytes) *out_max_bank_tensor_bytes = max_bank;
++    if (out_min_group_slots) *out_min_group_slots = n_active > 0 ? min_slots : 0;
++    if (out_total_bank_bytes) *out_total_bank_bytes = total_banks;
++}
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 833eac3..3e6ad5f 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -62,6 +62,12 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 
++    void get_group_stats(
++        size_t * out_num_groups,
++        size_t * out_max_bank_tensor_bytes,
++        int32_t * out_min_group_slots,
++        size_t * out_total_bank_bytes) const;
++
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
