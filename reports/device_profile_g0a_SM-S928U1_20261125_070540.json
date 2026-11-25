@@ -1,0 +1,300 @@
+{
+  "probe": {
+    "probe_version": 1,
+    "uid": 2000,
+    "pid": 15208,
+    "os": {
+      "sysname": "Linux",
+      "machine": "aarch64",
+      "release": "6.1.162-android14-11-34343818-abS928USQU6EZJD"
+    },
+    "android": {
+      "ro_product_model": "SM-S928U1",
+      "ro_product_vendor_model": "SM-S928U",
+      "ro_product_device": "e3q",
+      "ro_hardware": "qcom",
+      "ro_soc_manufacturer": "QTI",
+      "ro_soc_model": "SM8650",
+      "ro_board_platform": "pineapple",
+      "ro_build_version_release": "17",
+      "ro_build_version_sdk": "37",
+      "ro_build_display_id": "CP2A.260605.016.S928U1UEU6EZJD",
+      "ro_build_version_oneui": "90000"
+    },
+    "cpu": {
+      "nproc": 8,
+      "features": "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp flagm2 frint i8mm bf16 dgh bti ecv afp"
+    },
+    "memory": {
+      "mem_total_bytes": 11622989824,
+      "mem_available_bytes": 3651567616,
+      "swap_total_bytes": 12884897792,
+      "vm_rss_bytes": 3149824,
+      "rss_anon_bytes": 622592,
+      "rss_file_bytes": 2183168,
+      "rss_shmem_bytes": 344064,
+      "smaps_rollup_readable": true,
+      "pss_total_bytes": 1014784,
+      "private_dirty_bytes": 999424,
+      "proc_self_io_readable": true
+    },
+    "vulkan": {
+      "vulkan_probe_skipped_host_safety": false,
+      "instance_api": 4210688,
+      "device_count": 1,
+      "devices": [
+        {
+          "device_name": "Adreno (TM) 750",
+          "vendor_id": 20803,
+          "device_id": 1124406273,
+          "device_type": 1,
+          "api_version": 4206720,
+          "driver_version": 2150604801,
+          "driver_id": 8,
+          "driver_name": "Qualcomm Technologies Inc. Adreno Vulkan Driver",
+          "driver_info": "Driver Build: bb11e2f361, Id7183d7088, 1784885457\nDate: 07/24/26\nCompiler Version: E031.45.02.43\nDriver Branch: \n",
+          "max_storage_buffer_range": 134217728,
+          "max_memory_allocation_size": 1073741824,
+          "non_coherent_atom_size": 1,
+          "subgroup_size": 64,
+          "min_subgroup_size": 64,
+          "max_subgroup_size": 128,
+          "ext_memory_budget": false,
+          "ext_cooperative_matrix": false,
+          "ext_timeline_semaphore": true,
+          "ext_subgroup_size_control": true,
+          "ext_float16_int8": true,
+          "ext_16bit_storage": true,
+          "ext_8bit_storage": true,
+          "feat_shader_float16": true,
+          "feat_shader_int8": true,
+          "feat_storage_16bit": true,
+          "feat_storage_8bit": true,
+          "feat_timeline_semaphore": true,
+          "feat_buffer_device_address": true,
+          "memory_heaps": [
+            {
+              "index": 0,
+              "size_bytes": 11622989824,
+              "flags": 1,
+              "device_local": true,
+              "heap_budget_bytes": 0,
+              "heap_usage_bytes": 0
+            },
+            {
+              "index": 1,
+              "size_bytes": 4294963200,
+              "flags": 1,
+              "device_local": true,
+              "heap_budget_bytes": 0,
+              "heap_usage_bytes": 0
+            }
+          ],
+          "memory_types": [
+            {
+              "index": 0,
+              "heap_index": 0,
+              "property_flags": 1,
+              "device_local": true,
+              "host_visible": false,
+              "host_coherent": false,
+              "host_cached": false
+            },
+            {
+              "index": 1,
+              "heap_index": 0,
+              "property_flags": 1,
+              "device_local": true,
+              "host_visible": false,
+              "host_coherent": false,
+              "host_cached": false
+            },
+            {
+              "index": 2,
+              "heap_index": 0,
+              "property_flags": 1,
+              "device_local": true,
+              "host_visible": false,
+              "host_coherent": false,
+              "host_cached": false
+            },
+            {
+              "index": 3,
+              "heap_index": 0,
+              "property_flags": 11,
+              "device_local": true,
+              "host_visible": true,
+              "host_coherent": false,
+              "host_cached": true
+            },
+            {
+              "index": 4,
+              "heap_index": 0,
+              "property_flags": 7,
+              "device_local": true,
+              "host_visible": true,
+              "host_coherent": true,
+              "host_cached": false
+            },
+            {
+              "index": 5,
+              "heap_index": 0,
+              "property_flags": 7,
+              "device_local": true,
+              "host_visible": true,
+              "host_coherent": true,
+              "host_cached": false
+            },
+            {
+              "index": 6,
+              "heap_index": 0,
+              "property_flags": 15,
+              "device_local": true,
+              "host_visible": true,
+              "host_coherent": true,
+              "host_cached": true
+            },
+            {
+              "index": 7,
+              "heap_index": 1,
+              "property_flags": 33,
+              "device_local": true,
+              "host_visible": false,
+              "host_coherent": false,
+              "host_cached": false
+            },
+            {
+              "index": 8,
+              "heap_index": 0,
+              "property_flags": 17,
+              "device_local": true,
+              "host_visible": false,
+              "host_coherent": false,
+              "host_cached": false
+            }
+          ]
+        }
+      ]
+    },
+    "opencl": {
+      "probed": true,
+      "library_found": true,
+      "clGetPlatformIDs_rc": 0,
+      "platform_count": 1
+    },
+    "ufs": {
+      "work_dir": "/data/local/tmp/inkling_g0a",
+      "ufs_mb": 16,
+      "error": "",
+      "cases": [
+        {
+          "name": "rand_4k_pread",
+          "block_bytes": 4096,
+          "random_access": true,
+          "o_direct": false,
+          "supported": true,
+          "errno": 0,
+          "ops": 128,
+          "logical_pread_bytes": 524288,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 524288,
+          "throughput_mib_per_s": 44.3295,
+          "p50_us": 84.427,
+          "p95_us": 91.511
+        },
+        {
+          "name": "seq_256k_pread",
+          "block_bytes": 262144,
+          "random_access": false,
+          "o_direct": false,
+          "supported": true,
+          "errno": 0,
+          "ops": 32,
+          "logical_pread_bytes": 8388608,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 8650752,
+          "throughput_mib_per_s": 1590.44,
+          "p50_us": 120,
+          "p95_us": 174.583
+        },
+        {
+          "name": "rand_256k_pread",
+          "block_bytes": 262144,
+          "random_access": true,
+          "o_direct": false,
+          "supported": true,
+          "errno": 0,
+          "ops": 32,
+          "logical_pread_bytes": 8388608,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 8912896,
+          "throughput_mib_per_s": 927.206,
+          "p50_us": 243.489,
+          "p95_us": 320.365
+        },
+        {
+          "name": "seq_3m_pread",
+          "block_bytes": 3145728,
+          "random_access": false,
+          "o_direct": false,
+          "supported": true,
+          "errno": 0,
+          "ops": 8,
+          "logical_pread_bytes": 25165824,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 26476544,
+          "throughput_mib_per_s": 1857.09,
+          "p50_us": 1136.67,
+          "p95_us": 2158.44
+        },
+        {
+          "name": "rand_3m_pread",
+          "block_bytes": 3145728,
+          "random_access": true,
+          "o_direct": false,
+          "supported": true,
+          "errno": 0,
+          "ops": 8,
+          "logical_pread_bytes": 25165824,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 27262976,
+          "throughput_mib_per_s": 1704.41,
+          "p50_us": 1544.9,
+          "p95_us": 2444.17
+        },
+        {
+          "name": "rand_256k_odirect",
+          "block_bytes": 262144,
+          "random_access": true,
+          "o_direct": true,
+          "supported": true,
+          "errno": 0,
+          "ops": 16,
+          "logical_pread_bytes": 4194304,
+          "proc_io_readable": true,
+          "proc_io_read_bytes_delta": 4194304,
+          "throughput_mib_per_s": 1418.75,
+          "p50_us": 171.302,
+          "p95_us": 241.823
+        }
+      ]
+    }
+  },
+  "native_tests": {
+    "test_memory_budget": {
+      "exit_code": 0,
+      "stdout": "memory_budget: passed=18 failed=0",
+      "stderr": ""
+    },
+    "test_staging_ring": {
+      "exit_code": 0,
+      "stdout": "staging_ring: passed=52 failed=0",
+      "stderr": ""
+    },
+    "test_kv_checkpoint": {
+      "exit_code": 0,
+      "stdout": "kv_checkpoint: passed=22 failed=0",
+      "stderr": ""
+    }
+  }
+}

@@ -1,0 +1,14 @@
+native/build*/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
+android/**/.cxx/
+**/.cxx/
+android/.idea/
+*.iml
+*.apk
+*.aab
+__pycache__/
+*.pyc
+.DS_Store

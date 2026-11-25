@@ -1,0 +1,448 @@
+{
+  "g0b_report": {
+    "mode": "quick",
+    "uid": 10030,
+    "pid": 15796,
+    "package": "com.atlas3d.inkling.probe",
+    "fgs_type": "specialUse",
+    "fgs_promoted": true,
+    "started_ts_ms": 1795619267735,
+    "native_probe": {
+      "probe_version": 1,
+      "uid": 10030,
+      "pid": 15796,
+      "os": {
+        "sysname": "Linux",
+        "machine": "aarch64",
+        "release": "6.1.162-android14-11-34343818-abS928USQU6EZJD"
+      },
+      "android": {
+        "ro_product_model": "SM-S928U1",
+        "ro_product_vendor_model": "SM-S928U",
+        "ro_product_device": "e3q",
+        "ro_hardware": "qcom",
+        "ro_soc_manufacturer": "QTI",
+        "ro_soc_model": "SM8650",
+        "ro_board_platform": "pineapple",
+        "ro_build_version_release": "17",
+        "ro_build_version_sdk": "37",
+        "ro_build_display_id": "CP2A.260605.016.S928U1UEU6EZJD",
+        "ro_build_version_oneui": "90000"
+      },
+      "cpu": {
+        "nproc": 8,
+        "features": "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp flagm2 frint i8mm bf16 dgh bti ecv afp"
+      },
+      "memory": {
+        "mem_total_bytes": 11622989824,
+        "mem_available_bytes": 3206742016,
+        "swap_total_bytes": 12884897792,
+        "vm_rss_bytes": 156811264,
+        "rss_anon_bytes": 55570432,
+        "rss_file_bytes": 97439744,
+        "rss_shmem_bytes": 3801088,
+        "smaps_rollup_readable": true,
+        "pss_total_bytes": 31389696,
+        "private_dirty_bytes": 26521600,
+        "proc_self_io_readable": true
+      },
+      "vulkan": {
+        "vulkan_probe_skipped_host_safety": false,
+        "instance_api": 4210688,
+        "device_count": 1,
+        "devices": [
+          {
+            "device_name": "Adreno (TM) 750",
+            "vendor_id": 20803,
+            "device_id": 1124406273,
+            "device_type": 1,
+            "api_version": 4206720,
+            "driver_version": 2150604801,
+            "driver_id": 8,
+            "driver_name": "Qualcomm Technologies Inc. Adreno Vulkan Driver",
+            "driver_info": "Driver Build: bb11e2f361, Id7183d7088, 1784885457\nDate: 07/24/26\nCompiler Version: E031.45.02.43\nDriver Branch: \n",
+            "max_storage_buffer_range": 134217728,
+            "max_memory_allocation_size": 1073741824,
+            "non_coherent_atom_size": 1,
+            "subgroup_size": 64,
+            "min_subgroup_size": 64,
+            "max_subgroup_size": 128,
+            "ext_memory_budget": false,
+            "ext_cooperative_matrix": false,
+            "ext_timeline_semaphore": true,
+            "ext_subgroup_size_control": true,
+            "ext_float16_int8": true,
+            "ext_16bit_storage": true,
+            "ext_8bit_storage": true,
+            "feat_shader_float16": true,
+            "feat_shader_int8": true,
+            "feat_storage_16bit": true,
+            "feat_storage_8bit": true,
+            "feat_timeline_semaphore": true,
+            "feat_buffer_device_address": true,
+            "memory_heaps": [
+              {
+                "index": 0,
+                "size_bytes": 11622989824,
+                "flags": 1,
+                "device_local": true,
+                "heap_budget_bytes": 0,
+                "heap_usage_bytes": 0
+              },
+              {
+                "index": 1,
+                "size_bytes": 4294963200,
+                "flags": 1,
+                "device_local": true,
+                "heap_budget_bytes": 0,
+                "heap_usage_bytes": 0
+              }
+            ],
+            "memory_types": [
+              {
+                "index": 0,
+                "heap_index": 0,
+                "property_flags": 1,
+                "device_local": true,
+                "host_visible": false,
+                "host_coherent": false,
+                "host_cached": false
+              },
+              {
+                "index": 1,
+                "heap_index": 0,
+                "property_flags": 1,
+                "device_local": true,
+                "host_visible": false,
+                "host_coherent": false,
+                "host_cached": false
+              },
+              {
+                "index": 2,
+                "heap_index": 0,
+                "property_flags": 1,
+                "device_local": true,
+                "host_visible": false,
+                "host_coherent": false,
+                "host_cached": false
+              },
+              {
+                "index": 3,
+                "heap_index": 0,
+                "property_flags": 11,
+                "device_local": true,
+                "host_visible": true,
+                "host_coherent": false,
+                "host_cached": true
+              },
+              {
+                "index": 4,
+                "heap_index": 0,
+                "property_flags": 7,
+                "device_local": true,
+                "host_visible": true,
+                "host_coherent": true,
+                "host_cached": false
+              },
+              {
+                "index": 5,
+                "heap_index": 0,
+                "property_flags": 7,
+                "device_local": true,
+                "host_visible": true,
+                "host_coherent": true,
+                "host_cached": false
+              },
+              {
+                "index": 6,
+                "heap_index": 0,
+                "property_flags": 15,
+                "device_local": true,
+                "host_visible": true,
+                "host_coherent": true,
+                "host_cached": true
+              },
+              {
+                "index": 7,
+                "heap_index": 1,
+                "property_flags": 33,
+                "device_local": true,
+                "host_visible": false,
+                "host_coherent": false,
+                "host_cached": false
+              },
+              {
+                "index": 8,
+                "heap_index": 0,
+                "property_flags": 17,
+                "device_local": true,
+                "host_visible": false,
+                "host_coherent": false,
+                "host_cached": false
+              }
+            ]
+          }
+        ]
+      },
+      "opencl": {
+        "probed": true,
+        "library_found": false
+      },
+      "ufs": {
+        "work_dir": "/data/user/0/com.atlas3d.inkling.probe/files",
+        "ufs_mb": 16,
+        "error": "",
+        "cases": [
+          {
+            "name": "rand_4k_pread",
+            "block_bytes": 4096,
+            "random_access": true,
+            "o_direct": false,
+            "supported": true,
+            "errno": 0,
+            "ops": 128,
+            "logical_pread_bytes": 524288,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 524288,
+            "throughput_mib_per_s": 5.66499,
+            "p50_us": 103.386,
+            "p95_us": 328.125
+          },
+          {
+            "name": "seq_256k_pread",
+            "block_bytes": 262144,
+            "random_access": false,
+            "o_direct": false,
+            "supported": true,
+            "errno": 0,
+            "ops": 32,
+            "logical_pread_bytes": 8388608,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 8650752,
+            "throughput_mib_per_s": 1066.19,
+            "p50_us": 138.073,
+            "p95_us": 308.906
+          },
+          {
+            "name": "rand_256k_pread",
+            "block_bytes": 262144,
+            "random_access": true,
+            "o_direct": false,
+            "supported": true,
+            "errno": 0,
+            "ops": 32,
+            "logical_pread_bytes": 8388608,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 8912896,
+            "throughput_mib_per_s": 336.652,
+            "p50_us": 294.115,
+            "p95_us": 814.323
+          },
+          {
+            "name": "seq_3m_pread",
+            "block_bytes": 3145728,
+            "random_access": false,
+            "o_direct": false,
+            "supported": true,
+            "errno": 0,
+            "ops": 8,
+            "logical_pread_bytes": 25165824,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 26476544,
+            "throughput_mib_per_s": 1305.05,
+            "p50_us": 2131.88,
+            "p95_us": 3063.7
+          },
+          {
+            "name": "rand_3m_pread",
+            "block_bytes": 3145728,
+            "random_access": true,
+            "o_direct": false,
+            "supported": true,
+            "errno": 0,
+            "ops": 8,
+            "logical_pread_bytes": 25165824,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 27262976,
+            "throughput_mib_per_s": 1254.17,
+            "p50_us": 1877.92,
+            "p95_us": 2698.85
+          },
+          {
+            "name": "rand_256k_odirect",
+            "block_bytes": 262144,
+            "random_access": true,
+            "o_direct": true,
+            "supported": true,
+            "errno": 0,
+            "ops": 16,
+            "logical_pread_bytes": 4194304,
+            "proc_io_readable": true,
+            "proc_io_read_bytes_delta": 4194304,
+            "throughput_mib_per_s": 1047.48,
+            "p50_us": 196.667,
+            "p95_us": 867.239
+          }
+        ]
+      }
+    },
+    "contract_self_tests": {
+      "total_passed": 92,
+      "total_failed": 0,
+      "suites": [
+        {
+          "name": "memory_budget",
+          "passed": 18,
+          "failed": 0,
+          "details": ""
+        },
+        {
+          "name": "staging_ring",
+          "passed": 52,
+          "failed": 0,
+          "details": ""
+        },
+        {
+          "name": "kv_checkpoint",
+          "passed": 22,
+          "failed": 0,
+          "details": ""
+        }
+      ]
+    },
+    "thermal": {
+      "duration_requested_s": 30,
+      "elapsed_s": 30.016,
+      "cancelled": false,
+      "logical_read_bytes": 50794070016,
+      "compute_checksum": -3732052869869661788,
+      "thermal_status_max": 0,
+      "battery_temp_c_start": 26.7,
+      "battery_temp_c_end": 27,
+      "samples": [
+        {
+          "elapsed_s": 0.003,
+          "slice_read_mib_per_s": 83.33333333333333,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.4533333480358124,
+          "battery_temp_c": 26.7,
+          "total_pss_kb": 129222,
+          "graphics_kb": "77648",
+          "avail_mem_bytes": 3241811968
+        },
+        {
+          "elapsed_s": 10.003,
+          "slice_read_mib_per_s": 1567.9,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.544360339641571,
+          "battery_temp_c": 26.7,
+          "total_pss_kb": 123586,
+          "graphics_kb": "77648",
+          "avail_mem_bytes": 3346530304
+        },
+        {
+          "elapsed_s": 20.003,
+          "slice_read_mib_per_s": 1638.875,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.5902783870697021,
+          "battery_temp_c": 27,
+          "total_pss_kb": 123634,
+          "graphics_kb": "77652",
+          "avail_mem_bytes": 3357724672
+        },
+        {
+          "elapsed_s": 30,
+          "slice_read_mib_per_s": 1637.7913374012203,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.6235209107398987,
+          "battery_temp_c": 27,
+          "total_pss_kb": 123349,
+          "graphics_kb": "77652",
+          "avail_mem_bytes": 3377250304
+        }
+      ]
+    },
+    "memory_after": {
+      "am_total_mem_bytes": 11622989824,
+      "am_avail_mem_bytes": 3368472576,
+      "am_threshold_bytes": 591396864,
+      "am_low_memory": false,
+      "debug_total_pss_kb": 123353,
+      "debug_total_private_dirty_kb": 108468,
+      "debug_total_shared_dirty_kb": 47780,
+      "debug_native_pss_kb": 18391,
+      "debug_dalvik_pss_kb": 981,
+      "debug_other_pss_kb": 103966,
+      "summary_java_heap_kb": "9060",
+      "summary_native_heap_kb": "18384",
+      "summary_graphics_kb": "77652",
+      "summary_code_kb": "5188",
+      "summary_system_kb": "10365"
+    },
+    "trim_events": [],
+    "ok": true,
+    "finished_ts_ms": 1795619298123,
+    "cancelled": false
+  },
+  "cancel_test_report": {
+    "mode": "cancel_test",
+    "uid": 10030,
+    "pid": 15796,
+    "package": "com.atlas3d.inkling.probe",
+    "fgs_type": "specialUse",
+    "fgs_promoted": true,
+    "started_ts_ms": 1795619300990,
+    "thermal": {
+      "duration_requested_s": 60,
+      "elapsed_s": 1.488,
+      "cancelled": true,
+      "logical_read_bytes": 4294180864,
+      "compute_checksum": 6345876280011746797,
+      "thermal_status_max": 0,
+      "battery_temp_c_start": 27,
+      "battery_temp_c_end": 27,
+      "samples": [
+        {
+          "elapsed_s": 0,
+          "slice_read_mib_per_s": 250,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.6438487768173218,
+          "battery_temp_c": 27,
+          "total_pss_kb": 124056,
+          "graphics_kb": "77660",
+          "avail_mem_bytes": 3231662080
+        },
+        {
+          "elapsed_s": 1.471,
+          "slice_read_mib_per_s": 2783.8205302515294,
+          "thermal_status": 0,
+          "thermal_headroom_30s": 0.6487187743186951,
+          "battery_temp_c": 27,
+          "total_pss_kb": 124188,
+          "graphics_kb": "77836",
+          "avail_mem_bytes": 3281981440
+        }
+      ]
+    },
+    "ok": true,
+    "finished_ts_ms": 1795619302508,
+    "cancelled": true
+  },
+  "death_recovery_report": {
+    "mode": "death_verify",
+    "uid": 10030,
+    "pid": 16365,
+    "package": "com.atlas3d.inkling.probe",
+    "fgs_type": "specialUse",
+    "fgs_promoted": true,
+    "started_ts_ms": 1795619304468,
+    "ckpt_path": "/data/user/0/com.atlas3d.inkling.probe/files/g0b_death_ckpt.inkv",
+    "death_recovered": true,
+    "ok": true,
+    "finished_ts_ms": 1795619304471,
+    "cancelled": false
+  },
+  "dumpsys_meminfo": "Applications Memory Usage (in Kilobytes):\nUptime: 9946781 Realtime: 83776774\n\n** MEMINFO in pid 15796 [com.atlas3d.inkling.probe] **\n                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap\n                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free\n                ------   ------   ------   ------   ------   ------   ------   ------\n  Native Heap    18407    18400        0        5    21460    21776    12937     5119\n  Dalvik Heap     1057     1024        0        7     7932    26949     2373    24576\n Dalvik Other     8528     1292        0        0    16296                           \n        Stack      648      648        0        0      656                           \n       Ashmem        9        0        0        0      664                           \n      Gfx dev      604      604        0        0      608                           \n    Other dev       26        0       20        0     1120                           \n     .so mmap     2707      528      552        0    48432                           \n    .jar mmap     1429        0      260        0    48528                           \n    .apk mmap     3769       48     3608        0     5420                           \n    .ttf mmap       83        0        8        0      788                           \n    .dex mmap        2        0        0        0      796                           \n    .oat mmap        7        0        0        0     1436                           \n    .art mmap     8188     8112        0        0    23940                           \n   Other mmap       64        4       44        0     1060                           \n   EGL mtrack    72160    72160        0        0    72160                           \n    GL mtrack     4892     4892        0        0     4892                           \n      Unknown      829      800       28        3     2244                           \n        TOTAL   123424   108512     4520       15   258432    48725    15310    29695\n \n App Summary\n                       Pss(KB)                        Rss(KB)\n                        ------                         ------\n           Java Heap:     9136                          31872\n         Native Heap:    18400                          21460\n                Code:     5188                         120056\n               Stack:      648                            656\n            Graphics:    77656                          77660\n       Private Other:     2004\n              System:    10392\n             Unknown:                                    6728\n \n           TOTAL PSS:   123424            TOTAL RSS:   258432       TOTAL SWAP PSS:       15\n \n Objects\n               Views:       21         ViewRootImpl:        1\n         AppContexts:        6           Activities:        1\n              Assets:       32        AssetManagers:        0\n       Local Binders:       17        Proxy Binders:       62\n       Parcel memory:        5         Parcel count:       22\n    Death Recipients:        0             WebViews:        0\n \n Native Allocations\n                         Count                       Total(kB)\n                        ------                         ------\n    Other (malloced):      452                             41\n Other (nonmalloced):       88                             66\n   Bitmap (malloced):        6                            681\n \n Mapped Bitmaps\n                         Count                       Size(KB)\n                        ------                         ------\n              Mapped:        0                              0\n              Unique:        0                              0\n \n SQL\n         MEMORY_USED:        0\n  PAGECACHE_OVERFLOW:        0          MALLOC_SIZE:        0\n \n \n",
+  "dumpsys_battery": "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  Wireless powered: false\n  Dock powered: false\n  Max charging current: 0\n Time when the latest updated value of the Max charging current was sent via battery changed broadcast: 0\n  Max charging voltage: 0\n  Charge counter: 3391719\n  status: 2\n  health: 2\n  present: true\n  level: 68\n  scale: 100\n  voltage: 3993\n Time when the latest updated value of the voltage was sent via battery changed broadcast: 0\n The last voltage value sent via the battery changed broadcast: 3996\n  temperature: 273\n  technology: Li-ion\n  Charging state: 0\n  Charging policy: 0\n  Capacity level: -1\n  batteryMiscEvent: 268500992\n  batteryCurrentEvent: 98304\n  mSecPlugTypeSummary: 2\n  LED Charging: true\n  LED Low Battery: true\n  current now: -604\n  charge counter: 3391719\n  Adaptive Fast Charging Settings: false\n  Super Fast Charging Settings: false\nFEATURE_WIRELESS_FAST_CHARGER_CONTROL: true\n  mWasUsedWirelessFastChargerPreviously: true\n  mWirelessFastChargingSettingsEnable: true\nLLB CAL: \nLLB MAN: 20240113\nLLB CURRENT: YEAR2026M11D24\nLLB DIFF: 149\nSEC_FEATURE_BATTERY_FULL_CAPACITY: true\n  mFullCapacityEnable: false\nFEATURE_HICCUP_CONTROL: true\nFEATURE_SUPPORTED_DAILY_BOARD: false\nSEC_FEATURE_BATTERY_LIFE_EXTENDER: false\nSEC_FEATURE_USE_WIRELESS_POWER_SHARING: true\n mProtectBatteryMode: 0\n mProtectionThreshold: 80\n mMaximumProtectionThreshold: 80\n mLtcHighThreshold: 95\n mLtcHighSocDuration: 10080\n mLtcReleaseThreshold: 75\n[Not Battery Adaptive Protect Mode]\n  FEATURE_SAVE_BATTERY_CYCLE: true\n  FEATURE_FULL_BATTERY_CYCLE: true\n  battery IcAuthenticationResults: [false]\n  battery FirstUseDate: [20240126]\n  mSavedBatteryAsoc: [94]\n  mSavedBatteryUsage: [51578]\n  mSavedFullStatusDuration: [74259]\n\n[EventLogBuffer]\n11-24 07:52:47.349  android.intent.action.ACTION_POWER_DISCONNECTED\n11-24 07:52:47.351  Sending ACTION_WIRELESS_POWER_SHARING_ENABLED. enabled : false\n11-24 07:52:57.760  Sending ACTION_POPUP_BATTERY_DETERIORATION : 1\n11-25 06:15:10.437  android.intent.action.ACTION_POWER_CONNECTED\n11-25 06:58:29.684  android.intent.action.ACTION_POWER_DISCONNECTED\n11-25 06:58:31.450  android.intent.action.ACTION_POWER_CONNECTED\n11-25 06:58:51.553  android.intent.action.ACTION_POWER_DISCONNECTED\n11-25 06:58:53.308  android.intent.action.ACTION_POWER_CONNECTED\n11-25 07:00:04.319  android.intent.action.ACTION_POWER_DISCONNECTED\n11-25 07:00:05.390  android.intent.action.ACTION_POWER_CONNECTED\n\n[SleepChargingLogBuffer]\n\n[BattInfoLogBuffer]\n11-24 07:52:29.561  mBatteryType:0 ,mBatteryCount:1\n11-24 07:52:32.562  Final IcAuthenticationResults:[false]\n11-24 07:52:32.563  [SS][BattInfo]QrData efsValue:GH43-05189A+DL1WC15DS+06422N    \n11-24 07:52:32.564  [SS][BattInfo]FirstUseDateData efsValue:20240126    \n11-24 07:52:32.564  [SS][BattInfo]AsocData efsValue:94    \n11-24 07:52:32.644  [SS][BattInfo]AsocData efsValue:94    \n11-24 07:52:32.644  [SS][BattInfo]DischargeLevelData efsValue:51558    \n11-24 07:52:32.645  [SS][BattInfo]FullStatusUsageData efsValue:74259    \n\n[BattActionChangedLogBuffer]\n11-25 07:00:55.840  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3553, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4026, temperature:287, online:4, charging_status:0, cycle_count:0, current_avg:-591, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3386782, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:01:05.896  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3553, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:0, charger_type:0, voltage:3997, temperature:287, online:4, charging_status:0, cycle_count:0, current_avg:-282, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3386782, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:01:15.927  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3553, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:3938, temperature:287, online:4, charging_status:0, cycle_count:0, current_avg:-282, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3386782, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:01:25.973  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3553, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4013, temperature:284, online:4, charging_status:0, cycle_count:0, current_avg:-289, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3386782, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:01:36.022  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3560, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4014, temperature:279, online:4, charging_status:0, cycle_count:0, current_avg:-237, ps:false, hvc:false, current_event:0x10004, mcc:0, mcv:0, cc:3381845, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:01:46.077  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3560, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4027, temperature:276, online:4, charging_status:0, cycle_count:0, current_avg:-207, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3381845, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:02:26.307  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3560, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4026, temperature:272, online:4, charging_status:0, cycle_count:0, current_avg:-178, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3381845, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:02:36.353  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3560, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4027, temperature:272, online:4, charging_status:0, cycle_count:0, current_avg:-159, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3381845, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:02:43.845  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3560, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4028, temperature:272, online:4, charging_status:0, cycle_count:0, current_avg:-196, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3381845, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:02:53.896  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3571, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4025, temperature:271, online:4, charging_status:0, cycle_count:0, current_avg:-189, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3376908, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:03:44.157  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3571, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4017, temperature:270, online:4, charging_status:0, cycle_count:0, current_avg:-269, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3376908, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:03:54.213  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3571, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4035, temperature:270, online:4, charging_status:0, cycle_count:0, current_avg:-183, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3376908, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:04:24.401  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:0, charger_type:0, voltage:4021, temperature:269, online:4, charging_status:0, cycle_count:0, current_avg:-175, ps:false, hvc:false, current_event:0x10010004, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:04:34.450  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4014, temperature:269, online:4, charging_status:0, cycle_count:0, current_avg:-133, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:04:54.554  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:0, charger_type:0, voltage:4022, temperature:268, online:4, charging_status:0, cycle_count:0, current_avg:-75, ps:false, hvc:false, current_event:0x10010004, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:05:04.598  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4021, temperature:268, online:4, charging_status:0, cycle_count:0, current_avg:-105, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:05:14.647  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4027, temperature:268, online:4, charging_status:0, cycle_count:0, current_avg:-59, ps:false, hvc:false, current_event:0x40010000, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:05:24.705  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10000, charge_type:1, charger_type:0, voltage:4026, temperature:268, online:4, charging_status:0, cycle_count:0, current_avg:-149, ps:false, hvc:false, current_event:0x40010004, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:05:41.378  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:3582, ac:false, usb:true, wireless:false, pogo:false, misc:0x10010000, charge_type:1, charger_type:0, voltage:4068, temperature:267, online:4, charging_status:0, cycle_count:0, current_avg:-121, ps:false, hvc:false, current_event:0x18000, mcc:0, mcv:0, cc:3371971, present:true, scale:100, technology:Li-ion, protection:0\n11-25 07:08:03.593  Sending ACTION_BATTERY_CHANGED: level:68, status:2, health:2, remain:6815, ac:false, usb:true, wireless:false, pogo:false, misc:0x10010000, charge_type:1, charger_type:0, voltage:3996, temperature:270, online:4, charging_status:0, cycle_count:0, current_avg:-343, ps:false, hvc:false, current_event:0x18000, mcc:0, mcv:0, cc:3396656, present:true, scale:100, technology:Li-ion, protection:0\n\n[HiccupLogBuffer]\n\nHiccup history file (/data/log/battery_service/hiccup_history):\n(file not found)\n\nmBatteryChangedConditionCounts:[8, 1, 1, 34, 8, 67, 86, 0, 0, 8, 61, 0, 0, 0, 0, 6, 103, 8, 0, 0, 0, 1]\n\nEFS Factory Battery Test:\n  batttest_init     (AT+BATTTEST=2,1): Not found or empty\n  batttest_init_2nd (AT+BATTTEST=2,5): Not found or empty\n  batttest_init_3rd (AT+BATTTEST=2,7): Not found or empty\n\nBatteryInfoBackUp\n  mSavedBatteryMaxTemp: 668\n  mSavedBatteryMaxCurrent: 6294\n  mSavedBatteryBsoh: 98\n",
+  "dumpsys_thermalservice": "IsStatusOverride: false\nThermalEventListeners:\n\tcallbacks: 3\n\tkilled: false\n\tbroadcasts count: -1\nThermalStatusListeners:\n\tcallbacks: 13\n\tkilled: false\n\tbroadcasts count: -1\nThermal Status: 0\nCached temperatures:\n\tTemperature{mValue=0.0, mType=2, mName=SUBBAT, mStatus=0}\n\tTemperature{mValue=47.7, mType=0, mName=AP, mStatus=0}\n\tTemperature{mValue=43.8, mType=5, mName=PA, mStatus=0}\n\tTemperature{mValue=27.8, mType=2, mName=BAT, mStatus=0}\n\tTemperature{mValue=25.6, mType=4, mName=USB, mStatus=0}\n\tTemperature{mValue=35.9, mType=3, mName=SKIN, mStatus=0}\nHAL Ready: true\nHAL connection:\n\tThermalHAL AIDL 3  connected: yes\nCurrent temperatures from HAL:\n\tTemperature{mValue=38.7, mType=0, mName=AP, mStatus=0}\n\tTemperature{mValue=27.3, mType=2, mName=BAT, mStatus=0}\n\tTemperature{mValue=37.3, mType=5, mName=PA, mStatus=0}\n\tTemperature{mValue=31.8, mType=3, mName=SKIN, mStatus=0}\n\tTemperature{mValue=0.0, mType=2, mName=SUBBAT, mStatus=0}\n\tTemperature{mValue=26.4, mType=4, mName=USB, mStatus=0}\nCurrent cooling devices from HAL:\nTemperature static thresholds from HAL:\n\tTemperatureThreshold{mType=2, mName=BAT, mHotThrottlingThresholds=[NaN, NaN, NaN, NaN, NaN, 55.0, 85.0], mColdThrottlingThresholds=[NaN, NaN, NaN, NaN, NaN, NaN, NaN]}\n\tTemperatureThreshold{mType=3, mName=SKIN, mHotThrottlingThresholds=[38.0, 40.0, 42.0, 45.0, 47.0, 60.0, 90.0], mColdThrottlingThresholds=[NaN, NaN, NaN, NaN, NaN, NaN, NaN]}\nTemperature headroom thresholds:\n[NaN, 0.8333333, 0.9, 1.0, 1.0666667, 1.5, 2.5]\n"
+}
