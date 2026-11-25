@@ -7,11 +7,13 @@
 #include "inkling/staging_ring.h"
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -696,6 +698,119 @@ SuiteResult run_kv_checkpoint_suite(const std::string& work_dir) {
     INKLING_CHK(ctx, KvCheckpointStore::load_v1(ckpt_path, reader, num, prompt_sha, ns_sha, 1,
                                                 &sentinel, &err) == INKLING_ERR_CKPT_CORRUPT);
     INKLING_CHK(ctx, sentinel == sentinel_orig);
+  }
+
+  // 5. Same prompt / different committed suffix, cursor mismatch, and template mismatch rejection.
+  {
+    const std::string suff_path = (dir / "session_suffix.inkv").string();
+    const std::vector<std::int32_t> prompt_only = {10, 20, 30};
+    const std::vector<std::int32_t> committed_a = {10, 20, 30, 101, 102};
+    const std::vector<std::int32_t> committed_b = {10, 20, 30, 101, 999};
+    const Sha256Digest sha_a = hash_committed_tokens_v1(committed_a, 5);
+    const Sha256Digest sha_b = hash_committed_tokens_v1(committed_b, 5);
+    const Sha256Digest sha_prompt_only = hash_committed_tokens_v1(prompt_only, 3);
+    const Sha256Digest sha_cursor_wrong = hash_committed_tokens_v1(committed_a, 6);
+    const Sha256Digest ns_tmpl_chat = hash_namespace_template_v1("chat-v1", "inkling_chat_v1");
+    const Sha256Digest ns_tmpl_raw = hash_namespace_template_v1("chat-v1", "raw");
+
+    KvStateSnapshot suff_snap = snap;
+    suff_snap.pos = 5;
+    suff_snap.prompt_sha256 = sha_a;
+    suff_snap.namespace_sha256 = ns_tmpl_chat;
+    suff_snap.full_positions = {0, 1, 2, 3, 4};
+    INKLING_CHK(ctx, KvCheckpointStore::save_v1(suff_path, prod, num, suff_snap, &err) ==
+                         INKLING_OK);
+
+    KvStateSnapshot sentinel = snap;
+    sentinel.pos = 999;
+    const KvStateSnapshot sentinel_orig = sentinel;
+
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(suff_path, reader, num, sha_b, ns_tmpl_chat, 1,
+                                                &sentinel, &err) == INKLING_ERR_CKPT_CORRUPT);
+    INKLING_CHK(ctx, sentinel == sentinel_orig);
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(suff_path, reader, num, sha_prompt_only,
+                                                ns_tmpl_chat, 1, &sentinel,
+                                                &err) == INKLING_ERR_CKPT_CORRUPT);
+    INKLING_CHK(ctx, sentinel == sentinel_orig);
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(suff_path, reader, num, sha_cursor_wrong,
+                                                ns_tmpl_chat, 1, &sentinel,
+                                                &err) == INKLING_ERR_CKPT_CORRUPT);
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(suff_path, reader, num, sha_a, ns_tmpl_raw, 1,
+                                                &sentinel, &err) == INKLING_ERR_CKPT_CORRUPT);
+
+    KvStateSnapshot exact_loaded{};
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(suff_path, reader, num, sha_a, ns_tmpl_chat, 1,
+                                                &exact_loaded, &err) == INKLING_OK);
+    INKLING_CHK(ctx, exact_loaded.pos == 5 && exact_loaded.full_positions.size() == 5);
+  }
+
+  // 6. Full-vocab boundary-logit round-trip, token argmax selection, tolerance drift & corruption.
+  {
+    const std::string blog_path = (dir / "session_blogits.inkv").string();
+    constexpr std::size_t kTestVocab = 4096;
+    const std::vector<std::int32_t> committed = {1, 2, 3, 4, 5, 6};
+    const Sha256Digest c_sha = hash_committed_tokens_v1(committed, 6);
+    const Sha256Digest t_sha = hash_namespace_template_v1("chat-v1", "inkling_chat_v1");
+
+    std::vector<float> expected_logits(kTestVocab, -2.5f);
+    for (std::size_t i = 0; i < kTestVocab; ++i) {
+      expected_logits[i] = static_cast<float>((static_cast<int>(i % 97) - 48) * 0.1f);
+    }
+    expected_logits[2718] = 19.25f;
+
+    KvStateSnapshot bs = snap;
+    bs.pos = 6;
+    bs.prompt_sha256 = c_sha;
+    bs.namespace_sha256 = t_sha;
+    bs.full_positions = {0, 1, 2, 3, 4, 5};
+    bs.boundary_logits = expected_logits;
+    INKLING_CHK(ctx, KvCheckpointStore::save_v1(blog_path, prod, num, bs, &err) == INKLING_OK);
+
+    KvStateSnapshot b_loaded{};
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(blog_path, reader, num, c_sha, t_sha, 1,
+                                                &b_loaded, &err) == INKLING_OK);
+    std::int32_t sel_tok = -1;
+    double max_diff = -1.0;
+    INKLING_CHK(ctx, validate_boundary_logits_v1(b_loaded.boundary_logits, expected_logits,
+                                                 kTestVocab, 1e-5, &sel_tok, &max_diff, &err) ==
+                         INKLING_OK);
+    INKLING_CHK(ctx, sel_tok == 2718 && max_diff == 0.0);
+
+    // Drift > 1e-5 even when argmax remains unchanged must fail boundary-logit gate.
+    auto drifted = b_loaded.boundary_logits;
+    drifted[1618] += 2.0e-5f;
+    INKLING_CHK(ctx, validate_boundary_logits_v1(drifted, expected_logits, kTestVocab, 1e-5,
+                                                 &sel_tok, &max_diff, &err) ==
+                         INKLING_ERR_CKPT_CORRUPT);
+    INKLING_CHK(ctx, max_diff > 1e-5);
+
+    // Incomplete top-5 score vector instead of full vocab must fail.
+    const std::vector<float> partial_five = {19.25f, 4.8f, 4.7f, 4.6f, 4.5f};
+    INKLING_CHK(ctx, validate_boundary_logits_v1(partial_five, expected_logits, kTestVocab, 1e-5,
+                                                 &sel_tok, &max_diff, &err) ==
+                         INKLING_ERR_CKPT_CORRUPT);
+
+    // Non-finite boundary logit must fail.
+    auto nan_logits = b_loaded.boundary_logits;
+    nan_logits[123] = std::numeric_limits<float>::quiet_NaN();
+    INKLING_CHK(ctx, validate_boundary_logits_v1(nan_logits, expected_logits, kTestVocab, 1e-5,
+                                                 &sel_tok, &max_diff, &err) ==
+                         INKLING_ERR_CKPT_CORRUPT);
+
+    // Corrupt a byte inside the boundary_logits region on disk -> load_v1 must reject.
+    const auto bsz = fs::file_size(blog_path);
+    {
+      const int cfd = ::open(blog_path.c_str(), O_RDWR);
+      std::uint8_t b = 0;
+      INKLING_CHK(ctx, ::pread(cfd, &b, 1, static_cast<off_t>(bsz - 16)) == 1);
+      b ^= 0x10u;
+      INKLING_CHK(ctx, ::pwrite(cfd, &b, 1, static_cast<off_t>(bsz - 16)) == 1);
+      ::close(cfd);
+    }
+    KvStateSnapshot untouched = bs;
+    INKLING_CHK(ctx, KvCheckpointStore::load_v1(blog_path, reader, num, c_sha, t_sha, 1,
+                                                &untouched, &err) == INKLING_ERR_CKPT_CORRUPT);
+    INKLING_CHK(ctx, untouched == bs);
   }
 
   std::error_code ec;

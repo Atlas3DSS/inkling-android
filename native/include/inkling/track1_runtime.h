@@ -25,9 +25,15 @@ enum class Track1Backend {
 
 struct Track1RunConfig {
   std::string model_path;
+  std::string mmproj_path;
   std::string prompt_text;
   std::string prompt_id = "prompt_0";
+  std::string chat_template_id = "raw";
+  std::string session_namespace = "track1_g1_text_only";
   std::string reference_json_path;
+  std::string force_tokens_json_path;
+  std::string dump_logits_bin_path;
+  std::string trace_nodes_path;
   std::string kv_ckpt_dir = "/tmp";
   std::shared_ptr<PackHandle> preopened_pack;
 
@@ -40,6 +46,7 @@ struct Track1RunConfig {
   std::uint32_t n_threads = 4;
   std::uint32_t n_threads_batch = 8;
   std::uint32_t n_predict = 32;
+  std::uint32_t fill_prefix_tokens = 0;
 
   std::uint64_t moe_cache_mib = 512;
   std::uint64_t staging_ring_cap_mib = 512;
@@ -54,14 +61,42 @@ struct Track1RunConfig {
   bool separate_swa_full_kv_verified = false;
   bool bias_aware_quant_v_verified = false;
 
+  bool has_vision_input = false;
+  bool vision_use_gpu = false;
+  bool vision_keep_loaded = false;
+  std::uint32_t vision_image_width = 160;
+  std::uint32_t vision_image_height = 160;
+
   bool use_odirect = false;
   bool posix_fadvise_dontneed = false;
   bool verify_pack_sha256 = true;
   bool test_kv_ckpt = true;
-  std::uint32_t kv_ckpt_split_step = 16;  // 0 -> n_predict / 2
+  std::uint32_t kv_ckpt_split_step = 0;  // 0 -> n_predict / 2
+  double kv_ckpt_max_logit_diff = 1e-5;
   bool allow_host_vulkan = false;
   bool use_extra_bufts = true;
   bool quiet_llama_logs = true;
+};
+
+struct MeasuredGraphMemBreakdown {
+  bool valid = false;
+  std::uint32_t n_nodes = 0;
+  std::uint32_t max_n_kv = 0;
+  std::uint32_t max_ubatch = 0;
+  std::uint64_t scores_layer_peak_bytes = 0;
+  std::uint64_t softmax_layer_peak_bytes = 0;
+  std::uint64_t bias_kq_b_layer_peak_bytes = 0;
+  std::uint64_t contiguous_copies_layer_peak_bytes = 0;
+  std::uint64_t other_nodes_peak_bytes = 0;
+  std::uint64_t scores_graph_sum_bytes = 0;
+  std::uint64_t softmax_graph_sum_bytes = 0;
+  std::uint64_t bias_kq_b_graph_sum_bytes = 0;
+  std::uint64_t contiguous_copies_graph_sum_bytes = 0;
+  std::uint64_t other_nodes_graph_sum_bytes = 0;
+  std::uint64_t total_nonview_graph_sum_bytes = 0;
+  std::uint64_t sched_cpu_bytes = 0;
+  std::uint64_t sched_vk_bytes = 0;
+  std::uint64_t vk_prealloc_bytes = 0;
 };
 
 struct TopLogitEntry {
@@ -72,6 +107,7 @@ struct TopLogitEntry {
 struct Track1RunResult {
   bool passed = false;
   bool budget_rejected = false;
+  bool forced_history = false;
   inkling_status_t status = INKLING_OK;
   std::string error_message;
   std::string backend_name;
@@ -80,19 +116,42 @@ struct Track1RunResult {
   std::string pack_sha256_hex;
   std::uint64_t pack_size_bytes = 0;
 
+  std::string mmproj_sha256_hex;
+  std::uint64_t mmproj_size_bytes = 0;
+  std::string vision_rgb_sha256_hex;
+  std::uint32_t vision_image_tokens = 0;
+  double vision_encode_ms = 0.0;
+  bool vision_used_gpu = false;
+  bool vision_unloaded_before_decode = false;
+
+  std::uint32_t actual_filled_prefix_tokens = 0;
+  std::uint32_t actual_total_tokens_processed = 0;
+  std::uint32_t qualified_filled_length_tokens = 0;
+
   std::vector<std::int32_t> prompt_tokens;
+  std::vector<std::int32_t> forced_input_tokens;
   std::vector<std::int32_t> generated_tokens;
   std::string generated_text;
   std::vector<std::vector<TopLogitEntry>> step_top5_logits;
 
+  bool kv_ckpt_requested = false;
   bool kv_ckpt_tested = false;
   bool kv_ckpt_passed = false;
+  bool kv_ckpt_skipped = false;
+  bool kv_ckpt_fresh_context_used = false;
+  bool kv_ckpt_media_rejected = false;
   std::string kv_ckpt_error;
   std::uint64_t kv_ckpt_bytes = 0;
   std::uint32_t kv_ckpt_split_step = 0;
+  std::uint32_t kv_ckpt_committed_token_count = 0;
+  std::uint32_t kv_ckpt_boundary_logits_count = 0;
+  std::int32_t kv_ckpt_boundary_selected_token = -1;
+  double kv_ckpt_boundary_max_abs_logit_diff = -1.0;
   std::int32_t kv_ckpt_resumed_pos_max = -1;
   std::vector<std::int32_t> kv_ckpt_resumed_tokens;
   double kv_ckpt_max_abs_first_logit_diff = -1.0;
+  std::string kv_ckpt_committed_sha256_hex;
+  std::string kv_ckpt_namespace_sha256_hex;
 
   double pack_verify_ms = 0.0;
   double model_load_ms = 0.0;
@@ -123,6 +182,9 @@ struct Track1RunResult {
   std::uint64_t model_vulkan_bytes = 0;
   std::uint64_t model_disk_declared_bytes = 0;
   std::uint64_t kv_memory_bytes = 0;
+  std::uint64_t kv_swa_bytes = 0;
+  std::uint64_t kv_full_bytes = 0;
+  std::uint64_t conv_state_bytes = 0;
   std::uint64_t moe_cache_bytes = 0;
   std::uint64_t moe_cache_groups = 0;
   std::uint64_t moe_cache_max_bank_bytes = 0;
@@ -134,6 +196,9 @@ struct Track1RunResult {
   std::uint32_t n_mul_mat_id_total = 0;
   std::uint32_t n_mul_mat_id_vk = 0;
   std::uint32_t n_mul_mat_id_cpu = 0;
+
+  MeasuredGraphMemBreakdown reserved_graph_measured{};
+  MeasuredGraphMemBreakdown executed_live_graph_peak_measured{};
 
   std::uint64_t app_managed_peak_bytes = 0;
   std::uint64_t hard_process_budget_bytes = 0;

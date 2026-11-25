@@ -67,6 +67,9 @@ if(INKLING_BUILD_G1)
   set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+  set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+  set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
   set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
 
   add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama_cpp" EXCLUDE_FROM_ALL)
@@ -79,11 +82,12 @@ if(INKLING_BUILD_G1)
     ${LLAMA_CPP_DIR}/include
     ${LLAMA_CPP_DIR}/src
     ${LLAMA_CPP_DIR}/ggml/include
+    ${LLAMA_CPP_DIR}/tools/mtmd
   )
   if(INKLING_VULKAN_INCLUDE_DIR)
     target_include_directories(inkling_track1_runtime PRIVATE ${INKLING_VULKAN_INCLUDE_DIR})
   endif()
-  target_link_libraries(inkling_track1_runtime PUBLIC inkling_core llama ggml)
+  target_link_libraries(inkling_track1_runtime PUBLIC inkling_core llama ggml mtmd)
   target_compile_options(inkling_track1_runtime PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
   add_executable(inkling_g1_bench tools/g1_bench_main.cpp)

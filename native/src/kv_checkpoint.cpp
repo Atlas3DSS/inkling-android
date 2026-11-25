@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -451,6 +452,127 @@ inkling_status_t KvCheckpointStore::load_v1(const std::string& path,
   }
 
   *live_state = std::move(staged);
+  return INKLING_OK;
+}
+
+namespace {
+
+void hash_u32_le(Sha256Hasher& hasher, std::uint32_t v) noexcept {
+  const std::uint8_t b[4] = {
+      static_cast<std::uint8_t>(v & 0xffu),
+      static_cast<std::uint8_t>((v >> 8u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 16u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 24u) & 0xffu),
+  };
+  hasher.update(b, sizeof(b));
+}
+
+void hash_u64_le(Sha256Hasher& hasher, std::uint64_t v) noexcept {
+  const std::uint8_t b[8] = {
+      static_cast<std::uint8_t>(v & 0xffu),
+      static_cast<std::uint8_t>((v >> 8u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 16u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 24u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 32u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 40u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 48u) & 0xffu),
+      static_cast<std::uint8_t>((v >> 56u) & 0xffu),
+  };
+  hasher.update(b, sizeof(b));
+}
+
+}  // namespace
+
+Sha256Digest hash_committed_tokens_v1(const std::vector<std::int32_t>& committed_tokens,
+                                      std::uint32_t cursor_pos) {
+  static constexpr char kDomain[] = "inkling.kv_ckpt.v1.committed_tokens";
+  Sha256Hasher hasher;
+  hasher.update(kDomain, sizeof(kDomain));
+  hash_u64_le(hasher, static_cast<std::uint64_t>(committed_tokens.size()));
+  hash_u32_le(hasher, cursor_pos);
+  for (std::int32_t tok : committed_tokens) {
+    hash_u32_le(hasher, static_cast<std::uint32_t>(tok));
+  }
+  return hasher.finish();
+}
+
+Sha256Digest hash_namespace_template_v1(const std::string& session_namespace,
+                                        const std::string& chat_template_id) {
+  static constexpr char kDomain[] = "inkling.kv_ckpt.v1.namespace_template";
+  Sha256Hasher hasher;
+  hasher.update(kDomain, sizeof(kDomain));
+  hash_u64_le(hasher, static_cast<std::uint64_t>(session_namespace.size()));
+  if (!session_namespace.empty()) {
+    hasher.update(session_namespace.data(), session_namespace.size());
+  }
+  hash_u64_le(hasher, static_cast<std::uint64_t>(chat_template_id.size()));
+  if (!chat_template_id.empty()) {
+    hasher.update(chat_template_id.data(), chat_template_id.size());
+  }
+  return hasher.finish();
+}
+
+inkling_status_t validate_boundary_logits_v1(const std::vector<float>& loaded_logits,
+                                             const std::vector<float>& expected_logits,
+                                             std::size_t expected_vocab_size,
+                                             double max_abs_tol,
+                                             std::int32_t* out_selected_token,
+                                             double* out_max_abs_diff,
+                                             std::string* out_err) {
+  if (expected_vocab_size == 0 || max_abs_tol < 0.0) {
+    if (out_err) *out_err = "validate_boundary_logits_v1: invalid vocab size or tolerance";
+    return INKLING_ERR_INVALID_ARG;
+  }
+  if (loaded_logits.size() != expected_vocab_size) {
+    if (out_err) {
+      *out_err = "boundary_logits size mismatch (" + std::to_string(loaded_logits.size()) +
+                 " vs expected full vocab " + std::to_string(expected_vocab_size) + ")";
+    }
+    return INKLING_ERR_CKPT_CORRUPT;
+  }
+  if (!expected_logits.empty() && expected_logits.size() != expected_vocab_size) {
+    if (out_err) {
+      *out_err = "expected boundary_logits size mismatch (" +
+                 std::to_string(expected_logits.size()) + " vs " +
+                 std::to_string(expected_vocab_size) + ")";
+    }
+    return INKLING_ERR_INVALID_ARG;
+  }
+
+  std::int32_t best_id = -1;
+  float best_val = 0.0f;
+  double max_diff = 0.0;
+  for (std::size_t i = 0; i < expected_vocab_size; ++i) {
+    const float v = loaded_logits[i];
+    if (!std::isfinite(v)) {
+      if (out_err) *out_err = "loaded boundary_logits contains non-finite value";
+      return INKLING_ERR_CKPT_CORRUPT;
+    }
+    if (best_id < 0 || v > best_val) {
+      best_val = v;
+      best_id = static_cast<std::int32_t>(i);
+    }
+    if (!expected_logits.empty()) {
+      const float e = expected_logits[i];
+      if (!std::isfinite(e)) {
+        if (out_err) *out_err = "expected boundary_logits contains non-finite value";
+        return INKLING_ERR_CKPT_CORRUPT;
+      }
+      const double d = std::fabs(static_cast<double>(v) - static_cast<double>(e));
+      if (d > max_diff) {
+        max_diff = d;
+      }
+    }
+  }
+  if (out_selected_token) *out_selected_token = best_id;
+  if (out_max_abs_diff) *out_max_abs_diff = max_diff;
+  if (!expected_logits.empty() && max_diff > max_abs_tol) {
+    if (out_err) {
+      *out_err = "loaded boundary_logits max_abs_diff " + std::to_string(max_diff) +
+                 " exceeded tolerance " + std::to_string(max_abs_tol);
+    }
+    return INKLING_ERR_CKPT_CORRUPT;
+  }
   return INKLING_OK;
 }
 

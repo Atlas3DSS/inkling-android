@@ -63,6 +63,25 @@ struct KvStateSnapshot {
   bool operator==(const KvStateSnapshot& o) const noexcept = default;
 };
 
+// Computes domain-separated SHA-256 over all committed token IDs [0..cursor_pos-1]
+// AND the exact cursor position so same-prompt/different-suffix replays fail loudly.
+Sha256Digest hash_committed_tokens_v1(const std::vector<std::int32_t>& committed_tokens,
+                                      std::uint32_t cursor_pos);
+
+// Computes domain-separated SHA-256 over session namespace and chat template identifier.
+Sha256Digest hash_namespace_template_v1(const std::string& session_namespace,
+                                        const std::string& chat_template_id);
+
+// Validates full-vocab boundary logits loaded from disk, selects the next token strictly
+// from `loaded_logits` (argmax with smallest-id tie-break), and enforces `max_abs_tol`.
+inkling_status_t validate_boundary_logits_v1(const std::vector<float>& loaded_logits,
+                                             const std::vector<float>& expected_logits,
+                                             std::size_t expected_vocab_size,
+                                             double max_abs_tol,
+                                             std::int32_t* out_selected_token,
+                                             double* out_max_abs_diff,
+                                             std::string* out_err = nullptr);
+
 class KvCheckpointStore {
  public:
   // Saves text-only kv_ckpt_v1 atomically using a unique per-writer temp file + fsync +

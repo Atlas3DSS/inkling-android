@@ -4,9 +4,12 @@
 #include "ggml.h"
 #include "llama-inkling-disk.h"
 #include "llama.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -16,6 +19,9 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <sys/stat.h>
@@ -510,6 +516,309 @@ ggml_backend_dev_t find_vulkan_device() {
   return nullptr;
 }
 
+MeasuredGraphMemBreakdown to_measured_breakdown(const llama_inkling_graph_mem_t& gm) noexcept {
+  MeasuredGraphMemBreakdown out;
+  out.valid = (gm.valid != 0);
+  out.n_nodes = gm.n_nodes;
+  out.max_n_kv = gm.max_n_kv;
+  out.max_ubatch = gm.max_ubatch;
+  out.scores_layer_peak_bytes = gm.scores_layer_peak_bytes;
+  out.softmax_layer_peak_bytes = gm.softmax_layer_peak_bytes;
+  out.bias_kq_b_layer_peak_bytes = gm.bias_kq_b_layer_peak_bytes;
+  out.contiguous_copies_layer_peak_bytes = gm.contiguous_copies_layer_peak_bytes;
+  out.other_nodes_peak_bytes = gm.other_nodes_peak_bytes;
+  out.scores_graph_sum_bytes = gm.scores_graph_sum_bytes;
+  out.softmax_graph_sum_bytes = gm.softmax_graph_sum_bytes;
+  out.bias_kq_b_graph_sum_bytes = gm.bias_kq_b_graph_sum_bytes;
+  out.contiguous_copies_graph_sum_bytes = gm.contiguous_copies_graph_sum_bytes;
+  out.other_nodes_graph_sum_bytes = gm.other_nodes_graph_sum_bytes;
+  out.total_nonview_graph_sum_bytes = gm.total_nonview_graph_sum_bytes;
+  out.sched_cpu_bytes = gm.sched_cpu_bytes;
+  out.sched_vk_bytes = gm.sched_vk_bytes;
+  out.vk_prealloc_bytes = gm.vk_prealloc_bytes;
+  return out;
+}
+
+LiveGraphFootprint live_graph_from_measured(const llama_inkling_graph_mem_t& a,
+                                            const llama_inkling_graph_mem_t& b) noexcept {
+  LiveGraphFootprint lg{};
+  lg.scores_bytes = std::max(a.scores_layer_peak_bytes, b.scores_layer_peak_bytes);
+  lg.softmax_bytes = std::max(a.softmax_layer_peak_bytes, b.softmax_layer_peak_bytes);
+  lg.bias_kq_b_bytes = std::max(a.bias_kq_b_layer_peak_bytes, b.bias_kq_b_layer_peak_bytes);
+  lg.contiguous_copies_bytes =
+      std::max(a.contiguous_copies_layer_peak_bytes, b.contiguous_copies_layer_peak_bytes);
+  lg.backend_workspace_bytes =
+      std::max(a.sched_cpu_bytes + a.sched_vk_bytes, b.sched_cpu_bytes + b.sched_vk_bytes);
+  return lg;
+}
+
+bool load_forced_tokens_from_json(const std::string& path, std::vector<std::int32_t>* out_tokens,
+                                  std::string* out_err) {
+  std::ifstream ifs(path);
+  if (!ifs.good()) {
+    if (out_err) *out_err = "Failed to open force-tokens-json: " + path;
+    return false;
+  }
+  std::ostringstream ss;
+  ss << ifs.rdbuf();
+  const std::string body = ss.str();
+  const std::size_t key_pos = body.find("\"generated_tokens\"");
+  if (key_pos == std::string::npos) {
+    if (out_err) *out_err = "force-tokens-json missing \"generated_tokens\" key";
+    return false;
+  }
+  const std::size_t lb = body.find('[', key_pos);
+  const std::size_t rb = (lb == std::string::npos) ? std::string::npos : body.find(']', lb);
+  if (lb == std::string::npos || rb == std::string::npos || rb <= lb) {
+    if (out_err) *out_err = "force-tokens-json malformed generated_tokens array";
+    return false;
+  }
+  out_tokens->clear();
+  std::size_t i = lb + 1;
+  while (i < rb) {
+    while (i < rb && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' ||
+                      body[i] == '\r' || body[i] == ',')) {
+      ++i;
+    }
+    if (i >= rb) break;
+    char* endp = nullptr;
+    const long v = std::strtol(body.c_str() + i, &endp, 10);
+    if (endp == body.c_str() + i) {
+      if (out_err) *out_err = "force-tokens-json invalid integer in generated_tokens";
+      return false;
+    }
+    out_tokens->push_back(static_cast<std::int32_t>(v));
+    i = static_cast<std::size_t>(endp - body.c_str());
+  }
+  if (out_tokens->empty()) {
+    if (out_err) *out_err = "force-tokens-json generated_tokens array is empty";
+    return false;
+  }
+  return true;
+}
+
+std::vector<std::uint8_t> build_synthetic_four_quadrant_rgb24(std::uint32_t w, std::uint32_t h) {
+  std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3u, 0);
+  const std::uint32_t hw = w / 2u;
+  const std::uint32_t hh = h / 2u;
+  for (std::uint32_t y = 0; y < h; ++y) {
+    for (std::uint32_t x = 0; x < w; ++x) {
+      std::uint8_t r = 0, g = 0, b = 0;
+      const bool border = (x < 4 || x + 4 >= w || y < 4 || y + 4 >= h ||
+                           (x + 2 >= hw && x < hw + 2) || (y + 2 >= hh && y < hh + 2));
+      if (border) {
+        r = 20;
+        g = 20;
+        b = 20;
+      } else if (y < hh && x < hw) {
+        r = 235;
+        g = 30;
+        b = 30;
+      } else if (y < hh && x >= hw) {
+        r = 30;
+        g = 210;
+        b = 40;
+      } else if (y >= hh && x < hw) {
+        r = 30;
+        g = 60;
+        b = 235;
+      } else {
+        r = 240;
+        g = 220;
+        b = 30;
+      }
+      const std::size_t off = (static_cast<std::size_t>(y) * w + x) * 3u;
+      rgb[off + 0] = r;
+      rgb[off + 1] = g;
+      rgb[off + 2] = b;
+    }
+  }
+  return rgb;
+}
+
+bool build_deterministic_filled_prefix(const llama_vocab* vocab, std::uint32_t target_tokens,
+                                       std::vector<llama_token>* out_tokens,
+                                       std::string* out_err) {
+  static constexpr const char* kSnippets[] = {
+      "Record %u: An Inkling-2-Mini hybrid transformer has 18 sliding-window layers of span 1024 and 6 full-attention layers. ",
+      "Invariant %u: Staging buffers under Adreno 750 are sharded below 127 MiB per descriptor binding while keeping routers in RAM. ",
+      "Checkpoint %u: Every committed token from position zero up to the cursor binds into the immutable SHA-256 prefix header. ",
+      "Thermal %u: Sustained mobile throughput balances pread bandwidth against LPDDR5X available memory above lmkd thresholds. ",
+      "Scheduler %u: Relative position bias kq_b scales linearly with active KV sequence length across every non-flash attention node. ",
+      "Recurrent %u: Short-convolution states persist cleanly across checkpoints without aliasing looped expert slots in physical memory. ",
+  };
+  std::string body;
+  std::uint32_t idx = 0;
+  std::vector<llama_token> buf;
+  while (true) {
+    char line[256];
+    std::snprintf(line, sizeof(line), kSnippets[idx % 6u], idx + 1u);
+    body.append(line);
+    ++idx;
+    if (body.size() < static_cast<std::size_t>(target_tokens) * 5u + 64u) {
+      continue;
+    }
+    buf.resize(body.size() + 32u);
+    std::int32_t n = llama_tokenize(vocab, body.c_str(), static_cast<std::int32_t>(body.size()),
+                                    buf.data(), static_cast<std::int32_t>(buf.size()), true, true);
+    if (n < 0) {
+      buf.resize(static_cast<std::size_t>(-n));
+      n = llama_tokenize(vocab, body.c_str(), static_cast<std::int32_t>(body.size()),
+                         buf.data(), static_cast<std::int32_t>(buf.size()), true, true);
+    }
+    if (n <= 0) {
+      if (out_err) *out_err = "filled prefix tokenization failed";
+      return false;
+    }
+    if (static_cast<std::uint32_t>(n) >= target_tokens + 16u) {
+      buf.resize(static_cast<std::size_t>(n));
+      break;
+    }
+  }
+
+  const char* suffix = "\nQuestion: State the main constraint.\nAnswer:";
+  std::vector<llama_token> suf_toks(64);
+  const std::int32_t n_suf = llama_tokenize(
+      vocab, suffix, static_cast<std::int32_t>(std::strlen(suffix)), suf_toks.data(),
+      static_cast<std::int32_t>(suf_toks.size()), false, true);
+  if (n_suf <= 0 || static_cast<std::uint32_t>(n_suf) >= target_tokens) {
+    out_tokens->assign(buf.begin(), buf.begin() + target_tokens);
+    return true;
+  }
+  const std::uint32_t keep_body = target_tokens - static_cast<std::uint32_t>(n_suf);
+  out_tokens->assign(buf.begin(), buf.begin() + keep_body);
+  out_tokens->insert(out_tokens->end(), suf_toks.begin(), suf_toks.begin() + n_suf);
+  return out_tokens->size() == target_tokens;
+}
+
+struct NodeTraceCollector {
+  std::ofstream ofs;
+  bool enabled = false;
+  bool first_graph_done = false;
+  std::uint32_t trace_idx = 0;
+  std::vector<std::uint8_t> tmp;
+
+  bool open(const std::string& path) {
+    ofs.open(path, std::ios::out | std::ios::trunc);
+    if (!ofs.good()) return false;
+    enabled = true;
+    first_graph_done = false;
+    trace_idx = 0;
+    return true;
+  }
+  void close() {
+    if (ofs.is_open()) ofs.close();
+    enabled = false;
+  }
+};
+
+bool node_trace_eval_cb(struct ggml_tensor* t, bool ask, void* user_data) {
+  auto* tc = static_cast<NodeTraceCollector*>(user_data);
+  if (tc == nullptr || !tc->enabled || tc->first_graph_done) {
+    return ask ? false : true;
+  }
+  if (t == nullptr || ggml_is_view(t) || t->op == GGML_OP_NONE || t->type != GGML_TYPE_F32) {
+    return ask ? false : true;
+  }
+  if (ask) {
+    return true;
+  }
+  if (t->buffer == nullptr || !ggml_is_contiguous(t)) {
+    return true;
+  }
+  const std::size_t n_bytes = ggml_nbytes(t);
+  const std::size_t n_elem = n_bytes / sizeof(float);
+  if (n_elem == 0) {
+    return true;
+  }
+  const bool is_host = ggml_backend_buffer_is_host(t->buffer) && t->data != nullptr;
+  const float* vals = nullptr;
+  if (is_host) {
+    vals = reinterpret_cast<const float*>(t->data);
+  } else {
+    tc->tmp.resize(n_bytes);
+    ggml_backend_tensor_get(t, tc->tmp.data(), 0, n_bytes);
+    vals = reinterpret_cast<const float*>(tc->tmp.data());
+  }
+  double sum_sq = 0.0;
+  double max_abs = 0.0;
+  for (std::size_t i = 0; i < n_elem; ++i) {
+    const double v = static_cast<double>(vals[i]);
+    if (std::isfinite(v)) {
+      sum_sq += v * v;
+      max_abs = std::max(max_abs, std::fabs(v));
+    } else {
+      max_abs = std::numeric_limits<double>::infinity();
+    }
+  }
+  const double l2 = std::sqrt(sum_sq);
+  const char* src0_name = (t->src[0] != nullptr) ? t->src[0]->name : "";
+  const char* src0_type = (t->src[0] != nullptr) ? ggml_type_name(t->src[0]->type) : "none";
+  const char* src1_type = (t->src[1] != nullptr) ? ggml_type_name(t->src[1]->type) : "none";
+  const char* bk_name = ggml_backend_buffer_name(t->buffer);
+
+  tc->ofs << "{\"idx\":" << tc->trace_idx++
+          << ",\"name\":\"" << json_esc(t->name) << "\""
+          << ",\"op\":\"" << json_esc(ggml_op_desc(t)) << "\""
+          << ",\"src0_name\":\"" << json_esc(src0_name) << "\""
+          << ",\"src0_type\":\"" << json_esc(src0_type) << "\""
+          << ",\"src1_type\":\"" << json_esc(src1_type) << "\""
+          << ",\"backend\":\"" << json_esc(bk_name ? bk_name : "") << "\""
+          << ",\"n_elem\":" << n_elem
+          << ",\"l2_norm\":";
+  if (std::isfinite(l2)) {
+    tc->ofs << std::setprecision(9) << l2;
+  } else {
+    tc->ofs << "null";
+  }
+  tc->ofs << ",\"max_abs\":";
+  if (std::isfinite(max_abs)) {
+    tc->ofs << std::setprecision(9) << max_abs;
+  } else {
+    tc->ofs << "null";
+  }
+  tc->ofs << ",\"first8\":[";
+  const std::size_t show = std::min<std::size_t>(8, n_elem);
+  for (std::size_t i = 0; i < show; ++i) {
+    if (i > 0) tc->ofs << ",";
+    const float v = vals[i];
+    if (std::isfinite(v)) {
+      tc->ofs << std::setprecision(8) << v;
+    } else {
+      tc->ofs << "null";
+    }
+  }
+  tc->ofs << "]}\n";
+  return true;
+}
+
+void write_graph_mem_json(std::ostringstream& os, const char* key,
+                          const MeasuredGraphMemBreakdown& gm, const char* indent) {
+  os << indent << "\"" << key << "\": {\n";
+  os << indent << "  \"valid\": " << (gm.valid ? "true" : "false") << ",\n";
+  os << indent << "  \"n_nodes\": " << gm.n_nodes << ",\n";
+  os << indent << "  \"max_n_kv\": " << gm.max_n_kv << ",\n";
+  os << indent << "  \"max_ubatch\": " << gm.max_ubatch << ",\n";
+  os << indent << "  \"scores_layer_peak_bytes\": " << gm.scores_layer_peak_bytes << ",\n";
+  os << indent << "  \"softmax_layer_peak_bytes\": " << gm.softmax_layer_peak_bytes << ",\n";
+  os << indent << "  \"bias_kq_b_layer_peak_bytes\": " << gm.bias_kq_b_layer_peak_bytes << ",\n";
+  os << indent << "  \"contiguous_copies_layer_peak_bytes\": "
+     << gm.contiguous_copies_layer_peak_bytes << ",\n";
+  os << indent << "  \"other_nodes_peak_bytes\": " << gm.other_nodes_peak_bytes << ",\n";
+  os << indent << "  \"scores_graph_sum_bytes\": " << gm.scores_graph_sum_bytes << ",\n";
+  os << indent << "  \"softmax_graph_sum_bytes\": " << gm.softmax_graph_sum_bytes << ",\n";
+  os << indent << "  \"bias_kq_b_graph_sum_bytes\": " << gm.bias_kq_b_graph_sum_bytes << ",\n";
+  os << indent << "  \"contiguous_copies_graph_sum_bytes\": "
+     << gm.contiguous_copies_graph_sum_bytes << ",\n";
+  os << indent << "  \"other_nodes_graph_sum_bytes\": " << gm.other_nodes_graph_sum_bytes << ",\n";
+  os << indent << "  \"total_nonview_graph_sum_bytes\": "
+     << gm.total_nonview_graph_sum_bytes << ",\n";
+  os << indent << "  \"sched_cpu_bytes\": " << gm.sched_cpu_bytes << ",\n";
+  os << indent << "  \"sched_vk_bytes\": " << gm.sched_vk_bytes << ",\n";
+  os << indent << "  \"vk_prealloc_bytes\": " << gm.vk_prealloc_bytes << "\n";
+  os << indent << "}";
+}
+
 }  // namespace
 
 Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
@@ -532,6 +841,58 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     res.status = INKLING_ERR_INVALID_ARG;
     res.error_message = "model_path is empty";
     return res;
+  }
+  if (cfg.has_vision_input && cfg.mmproj_path.empty()) {
+    res.status = INKLING_ERR_INVALID_ARG;
+    res.error_message = "Vision prompt requested, but --mmproj path is empty";
+    return res;
+  }
+  if (cfg.fill_prefix_tokens > 0 && cfg.has_vision_input) {
+    res.status = INKLING_ERR_INVALID_ARG;
+    res.error_message = "--fill-prefix-tokens is supported only on text prompts";
+    return res;
+  }
+
+  std::vector<std::int32_t> forced_tokens;
+  if (!cfg.force_tokens_json_path.empty()) {
+    std::string ferr;
+    if (!load_forced_tokens_from_json(cfg.force_tokens_json_path, &forced_tokens, &ferr)) {
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = ferr;
+      return res;
+    }
+    if (cfg.n_predict > 1 && forced_tokens.size() + 1 < cfg.n_predict) {
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = "force-tokens-json has too few tokens (" +
+                          std::to_string(forced_tokens.size()) + ") for n_predict=" +
+                          std::to_string(cfg.n_predict);
+      return res;
+    }
+    if (cfg.test_kv_ckpt) {
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = "--test-kv-ckpt 1 cannot be combined with --force-tokens-json";
+      return res;
+    }
+    res.forced_history = true;
+  }
+
+  std::ofstream logits_bin_ofs;
+  if (!cfg.dump_logits_bin_path.empty()) {
+    logits_bin_ofs.open(cfg.dump_logits_bin_path, std::ios::binary | std::ios::trunc);
+    if (!logits_bin_ofs.good()) {
+      res.status = INKLING_ERR_IO;
+      res.error_message = "Failed to open --dump-logits-bin for writing: " + cfg.dump_logits_bin_path;
+      return res;
+    }
+  }
+
+  NodeTraceCollector node_tracer;
+  if (!cfg.trace_nodes_path.empty()) {
+    if (!node_tracer.open(cfg.trace_nodes_path)) {
+      res.status = INKLING_ERR_IO;
+      res.error_message = "Failed to open --trace-nodes for writing: " + cfg.trace_nodes_path;
+      return res;
+    }
   }
 
   // 1. Validate KV contract & pre-load MemoryBudgetGovernor gate.
@@ -623,7 +984,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     }
   }
 
-  // 2. Open and verify full pack identity via PackHandle + optional O_DIRECT fd.
+  // 2. Open and verify full pack identity via PackHandle (+ mmproj pack if vision).
   const auto t_pack0 = std::chrono::steady_clock::now();
   std::shared_ptr<PackHandle> pack = cfg.preopened_pack;
   if (!pack) {
@@ -633,6 +994,17 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
       res.error_message = "PackHandle::open_verified_file failed: " + pack_err;
       return res;
     }
+  }
+  std::shared_ptr<PackHandle> mmproj_pack;
+  if (cfg.has_vision_input) {
+    std::string mm_err;
+    if (!PackHandle::open_verified_file(cfg.mmproj_path, &mmproj_pack, &mm_err)) {
+      res.status = INKLING_ERR_IO;
+      res.error_message = "PackHandle::open_verified_file(mmproj) failed: " + mm_err;
+      return res;
+    }
+    res.mmproj_sha256_hex = digest_to_hex(mmproj_pack->pack_sha256());
+    res.mmproj_size_bytes = mmproj_pack->file_size();
   }
   const auto t_pack1 = std::chrono::steady_clock::now();
   res.pack_verify_ms = elapsed_ms(t_pack0, t_pack1);
@@ -653,6 +1025,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   // 3. Configure llama.cpp backend & disk hooks.
   if (cfg.quiet_llama_logs) {
     llama_log_set(quiet_llama_log_cb, nullptr);
+    mtmd_helper_log_set(quiet_llama_log_cb, nullptr);
   }
   llama_backend_init();
 
@@ -742,6 +1115,10 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   cparams.op_offload = (cfg.backend == Track1Backend::Vulkan);
   cparams.swa_full = false;
   cparams.no_perf = true;
+  if (node_tracer.enabled) {
+    cparams.cb_eval = node_trace_eval_cb;
+    cparams.cb_eval_user_data = &node_tracer;
+  }
 
   llama_context* ctx = llama_init_from_model(model, cparams);
   if (ctx == nullptr) {
@@ -760,13 +1137,16 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     res.proc_io_read_bytes_load_delta = rbytes1 >= rbytes0 ? (rbytes1 - rbytes0) : 0;
   }
 
-  // Record actual allocated engine buffer footprints.
+  // Record actual allocated engine buffer footprints & reserved live-graph measurement.
   llama_inkling_ctx_stats_t cstats{};
   if (llama_inkling_context_get_stats(ctx, &cstats)) {
     res.model_ram_bytes = cstats.model_ram_bytes;
     res.model_vulkan_bytes = cstats.model_vulkan_bytes;
     res.model_disk_declared_bytes = cstats.model_disk_declared_bytes;
     res.kv_memory_bytes = cstats.kv_memory_bytes;
+    res.kv_swa_bytes = cstats.kv_swa_bytes;
+    res.kv_full_bytes = cstats.kv_full_bytes;
+    res.conv_state_bytes = cstats.conv_state_bytes;
     res.moe_cache_bytes = cstats.moe_cache_bytes;
     res.moe_cache_groups = cstats.moe_cache_groups;
     res.moe_cache_max_bank_bytes = cstats.moe_cache_max_bank_bytes;
@@ -778,6 +1158,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     res.n_mul_mat_id_total = cstats.n_mul_mat_id_total;
     res.n_mul_mat_id_vk = cstats.n_mul_mat_id_vk;
     res.n_mul_mat_id_cpu = cstats.n_mul_mat_id_cpu;
+    res.reserved_graph_measured = to_measured_breakdown(cstats.reserved_graph);
   }
 
   res.mem_after_load = read_linux_proc_observed();
@@ -785,22 +1166,28 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   res.mem_available_min_bytes =
       std::min(res.mem_available_min_bytes, res.mem_after_load.mem_available_bytes);
 
-  // Deduplicated app-managed peak accounting using measured post-init buffer sizes.
-  LiveGraphFootprint actual_lg{};
-  actual_lg.scores_bytes = est_lg.scores_bytes;
-  actual_lg.softmax_bytes = est_lg.softmax_bytes;
-  actual_lg.bias_kq_b_bytes = est_lg.bias_kq_b_bytes;
-  actual_lg.contiguous_copies_bytes = est_lg.contiguous_copies_bytes;
-  actual_lg.backend_workspace_bytes = cstats.compute_sched_cpu_bytes + cstats.compute_sched_vk_bytes;
+  // Deduplicated app-managed peak accounting using measured post-init buffer + graph sizes.
+  LiveGraphFootprint actual_lg =
+      live_graph_from_measured(cstats.reserved_graph, cstats.executed_graph_peak);
+  if (actual_lg.backend_workspace_bytes == 0) {
+    actual_lg.backend_workspace_bytes =
+        cstats.compute_sched_cpu_bytes + cstats.compute_sched_vk_bytes;
+  }
   gov.set_live_graph(actual_lg);
 
   AppManagedAccounting actual_acct{};
   actual_acct.resident_weights_bytes = cstats.model_ram_bytes + cstats.model_vulkan_bytes;
-  actual_acct.kv_swa_bytes = std::min<std::uint64_t>(cstats.kv_memory_bytes, 160ull * kMiB);
-  actual_acct.kv_full_bytes = (cstats.kv_memory_bytes > actual_acct.kv_swa_bytes)
-                                  ? (cstats.kv_memory_bytes - actual_acct.kv_swa_bytes)
-                                  : 0ull;
-  actual_acct.conv_state_bytes = 4ull * kMiB;
+  if (cstats.kv_swa_bytes > 0 || cstats.kv_full_bytes > 0) {
+    actual_acct.kv_swa_bytes = cstats.kv_swa_bytes;
+    actual_acct.kv_full_bytes = cstats.kv_full_bytes;
+  } else {
+    actual_acct.kv_swa_bytes = std::min<std::uint64_t>(cstats.kv_memory_bytes, 160ull * kMiB);
+    actual_acct.kv_full_bytes = (cstats.kv_memory_bytes > actual_acct.kv_swa_bytes)
+                                    ? (cstats.kv_memory_bytes - actual_acct.kv_swa_bytes)
+                                    : 0ull;
+  }
+  actual_acct.conv_state_bytes =
+      cstats.conv_state_bytes > 0 ? cstats.conv_state_bytes : 4ull * kMiB;
   actual_acct.live_graph_peak_bytes = actual_lg.total_bytes();
   actual_acct.staging_ring_bytes = cstats.moe_cache_bytes;
   actual_acct.io_bounce_inflight_bytes = disk_io.use_odirect ? kDirectIoBounceBytes : 0ull;
@@ -819,6 +1206,16 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     return res;
   }
 
+  const auto update_mem_samples = [&]() {
+    const ObservedMemorySnapshot m = read_linux_proc_observed();
+    if (m.vm_rss_bytes > res.mem_peak_after_infer.vm_rss_bytes) {
+      res.mem_peak_after_infer = m;
+    }
+    if (m.mem_available_bytes > 0 && m.mem_available_bytes < res.mem_available_min_bytes) {
+      res.mem_available_min_bytes = m.mem_available_bytes;
+    }
+  };
+
   // Drop dense-load page cache before streaming prefill + decode when requested.
 #ifdef POSIX_FADV_DONTNEED
   if (cfg.posix_fadvise_dontneed) {
@@ -827,28 +1224,10 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   }
 #endif
 
-  // 4. Tokenize prompt identically across host and device.
+  // 4. Tokenize & prefill prompt (text/filled prefix OR mtmd vision + text).
   const llama_vocab* vocab = llama_model_get_vocab(model);
   const std::int32_t n_vocab = llama_vocab_n_tokens(vocab);
-  std::vector<llama_token> prompt_toks(cfg.prompt_text.size() + 32);
-  std::int32_t n_prompt = llama_tokenize(
-      vocab, cfg.prompt_text.c_str(), static_cast<std::int32_t>(cfg.prompt_text.size()),
-      prompt_toks.data(), static_cast<std::int32_t>(prompt_toks.size()), true, true);
-  if (n_prompt < 0) {
-    prompt_toks.resize(static_cast<std::size_t>(-n_prompt));
-    n_prompt = llama_tokenize(
-        vocab, cfg.prompt_text.c_str(), static_cast<std::int32_t>(cfg.prompt_text.size()),
-        prompt_toks.data(), static_cast<std::int32_t>(prompt_toks.size()), true, true);
-  }
-  if (n_prompt <= 0) {
-    llama_free(ctx);
-    llama_model_free(model);
-    res.status = INKLING_ERR_INVALID_ARG;
-    res.error_message = "llama_tokenize returned <= 0 tokens";
-    return res;
-  }
-  prompt_toks.resize(static_cast<std::size_t>(n_prompt));
-  for (llama_token t : prompt_toks) res.prompt_tokens.push_back(static_cast<std::int32_t>(t));
+  std::int32_t n_prompt = 0;
 
   llama_batch_ext* batch = llama_batch_ext_init(ctx);
   if (batch == nullptr) {
@@ -863,33 +1242,221 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   (void)read_proc_self_io(&rchar_i0, &rbytes_i0);
   disk_io.track_infer_counters = true;
 
-  // 5. Prefill prompt in chunks of <= n_batch.
-  const auto t_prefill0 = std::chrono::steady_clock::now();
-  for (std::int32_t off = 0; off < n_prompt; off += static_cast<std::int32_t>(cfg.n_batch)) {
-    const std::int32_t chunk =
-        std::min<std::int32_t>(static_cast<std::int32_t>(cfg.n_batch), n_prompt - off);
-    llama_batch_ext_clear(batch);
-    for (std::int32_t i = 0; i < chunk; ++i) {
-      const std::int32_t idx = llama_batch_ext_add_token(batch, 0, prompt_toks[off + i]);
-      const llama_pos p = off + i;
-      llama_batch_ext_set_pos(batch, idx, &p);
+  if (cfg.has_vision_input) {
+    actual_acct.vision_transient_bytes = res.mmproj_size_bytes + 64ull * kMiB;
+    gov.set_app_managed(actual_acct);
+    res.app_managed_peak_bytes =
+        std::max(res.app_managed_peak_bytes, actual_acct.total_peak_bytes());
+    const AdmissionDecision vis_dec = gov.recheck_admission(AdmissionTrigger::VisionLoad);
+    if (!vis_dec.admitted) {
+      res.budget_rejected = true;
+      res.status = vis_dec.status;
+      res.error_message = "VisionLoad budget gate rejected run: " + vis_dec.reason;
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      return res;
     }
-    const bool is_last_chunk = (off + chunk == n_prompt);
-    if (is_last_chunk) {
-      llama_batch_ext_set_output_logits(batch, chunk - 1, true);
+
+    mtmd_context_params vparams = mtmd_context_params_default();
+    vparams.use_gpu = cfg.vision_use_gpu && (cfg.backend == Track1Backend::Vulkan);
+    vparams.device = vparams.use_gpu ? find_vulkan_device() : nullptr;
+    vparams.n_threads = static_cast<int>(cfg.n_threads_batch);
+    vparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    vparams.warmup = false;
+    vparams.print_timings = false;
+    res.vision_used_gpu = vparams.use_gpu;
+
+    mtmd_context* mctx = mtmd_init_from_file(cfg.mmproj_path.c_str(), model, vparams);
+    if (mctx == nullptr) {
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      res.status = INKLING_ERR_IO;
+      res.error_message = "mtmd_init_from_file failed for " + cfg.mmproj_path;
+      return res;
     }
-    const std::int32_t prc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
-    if (prc != 0) {
+
+    const std::vector<std::uint8_t> rgb =
+        build_synthetic_four_quadrant_rgb24(cfg.vision_image_width, cfg.vision_image_height);
+    res.vision_rgb_sha256_hex = digest_to_hex(sha256_bytes(rgb.data(), rgb.size()));
+
+    mtmd_bitmap* bmp =
+        mtmd_bitmap_init(cfg.vision_image_width, cfg.vision_image_height, rgb.data());
+    if (bmp == nullptr) {
+      mtmd_free(mctx);
       llama_batch_ext_free(batch);
       llama_free(ctx);
       llama_model_free(model);
       res.status = INKLING_ERR_INTERNAL;
-      res.error_message = "prefill llama_process failed with code " + std::to_string(prc);
+      res.error_message = "mtmd_bitmap_init returned nullptr";
       return res;
     }
+    mtmd_bitmap_set_id(bmp, res.vision_rgb_sha256_hex.c_str());
+
+    mtmd_input_chunks* chunks = mtmd_input_chunks_init();
+    mtmd_input_text txt{cfg.prompt_text.c_str(), cfg.prompt_text.size(), true, true};
+    const mtmd_bitmap* bmp_arr[1] = {bmp};
+    const std::int32_t tok_rc = mtmd_tokenize(mctx, chunks, &txt, bmp_arr, 1);
+    mtmd_bitmap_free(bmp);
+    if (tok_rc != 0) {
+      mtmd_input_chunks_free(chunks);
+      mtmd_free(mctx);
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = "mtmd_tokenize failed with code " + std::to_string(tok_rc);
+      return res;
+    }
+
+    const std::size_t n_chunks = mtmd_input_chunks_size(chunks);
+    for (std::size_t ci = 0; ci < n_chunks; ++ci) {
+      const mtmd_input_chunk* ch = mtmd_input_chunks_get(chunks, ci);
+      const auto ct = mtmd_input_chunk_get_type(ch);
+      if (ct == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+        std::size_t nt = 0;
+        const llama_token* toks = mtmd_input_chunk_get_tokens_text(ch, &nt);
+        for (std::size_t j = 0; j < nt; ++j) {
+          res.prompt_tokens.push_back(static_cast<std::int32_t>(toks[j]));
+        }
+      } else if (ct == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+        const std::size_t nt = mtmd_input_chunk_get_n_tokens(ch);
+        res.vision_image_tokens += static_cast<std::uint32_t>(nt);
+        for (std::size_t j = 0; j < nt; ++j) {
+          res.prompt_tokens.push_back(-1);
+        }
+      }
+    }
+
+    const llama_pos total_pos = mtmd_helper_get_n_pos(chunks);
+    if (total_pos <= 0 || static_cast<std::uint64_t>(total_pos) + cfg.n_predict > cfg.n_ctx) {
+      mtmd_input_chunks_free(chunks);
+      mtmd_free(mctx);
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = "Vision prompt + n_predict exceeds n_ctx";
+      return res;
+    }
+
+    const auto t_prefill0 = std::chrono::steady_clock::now();
+    llama_pos new_n_past = 0;
+    const std::int32_t vrc = mtmd_helper_eval_chunks(
+        mctx, ctx, chunks, 0, 0, static_cast<std::int32_t>(cfg.n_batch), true, &new_n_past);
+    const auto t_prefill1 = std::chrono::steady_clock::now();
+    res.prefill_ms = elapsed_ms(t_prefill0, t_prefill1);
+    res.vision_encode_ms = res.prefill_ms;
+    node_tracer.first_graph_done = true;
+    node_tracer.close();
+    mtmd_input_chunks_free(chunks);
+    update_mem_samples();
+
+    if (!cfg.vision_keep_loaded) {
+      mtmd_free(mctx);
+      mctx = nullptr;
+      actual_acct.vision_transient_bytes = 0;
+      gov.set_app_managed(actual_acct);
+      (void)gov.recheck_admission(AdmissionTrigger::VisionUnload);
+      res.vision_unloaded_before_decode = true;
+    }
+
+    if (vrc != 0) {
+      if (mctx != nullptr) mtmd_free(mctx);
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      res.status = INKLING_ERR_INTERNAL;
+      res.error_message = "mtmd_helper_eval_chunks failed with code " + std::to_string(vrc);
+      return res;
+    }
+    if (mctx != nullptr) {
+      mtmd_free(mctx);
+    }
+    n_prompt = static_cast<std::int32_t>(new_n_past);
+  } else {
+    std::vector<llama_token> prompt_toks;
+    if (cfg.fill_prefix_tokens > 0) {
+      std::string perr;
+      if (!build_deterministic_filled_prefix(vocab, cfg.fill_prefix_tokens, &prompt_toks, &perr)) {
+        llama_batch_ext_free(batch);
+        llama_free(ctx);
+        llama_model_free(model);
+        res.status = INKLING_ERR_INVALID_ARG;
+        res.error_message = perr;
+        return res;
+      }
+      n_prompt = static_cast<std::int32_t>(prompt_toks.size());
+    } else {
+      prompt_toks.resize(cfg.prompt_text.size() + 32);
+      n_prompt = llama_tokenize(
+          vocab, cfg.prompt_text.c_str(), static_cast<std::int32_t>(cfg.prompt_text.size()),
+          prompt_toks.data(), static_cast<std::int32_t>(prompt_toks.size()), true, true);
+      if (n_prompt < 0) {
+        prompt_toks.resize(static_cast<std::size_t>(-n_prompt));
+        n_prompt = llama_tokenize(
+            vocab, cfg.prompt_text.c_str(), static_cast<std::int32_t>(cfg.prompt_text.size()),
+            prompt_toks.data(), static_cast<std::int32_t>(prompt_toks.size()), true, true);
+      }
+      if (n_prompt <= 0) {
+        llama_batch_ext_free(batch);
+        llama_free(ctx);
+        llama_model_free(model);
+        res.status = INKLING_ERR_INVALID_ARG;
+        res.error_message = "llama_tokenize returned <= 0 tokens";
+        return res;
+      }
+      prompt_toks.resize(static_cast<std::size_t>(n_prompt));
+    }
+
+    if (static_cast<std::uint64_t>(n_prompt) + cfg.n_predict > cfg.n_ctx) {
+      llama_batch_ext_free(batch);
+      llama_free(ctx);
+      llama_model_free(model);
+      res.status = INKLING_ERR_INVALID_ARG;
+      res.error_message = "Prompt length (" + std::to_string(n_prompt) + ") + n_predict (" +
+                          std::to_string(cfg.n_predict) + ") exceeds n_ctx (" +
+                          std::to_string(cfg.n_ctx) + ")";
+      return res;
+    }
+
+    for (llama_token t : prompt_toks) res.prompt_tokens.push_back(static_cast<std::int32_t>(t));
+
+    // 5. Prefill prompt in chunks of <= n_batch.
+    const auto t_prefill0 = std::chrono::steady_clock::now();
+    for (std::int32_t off = 0; off < n_prompt; off += static_cast<std::int32_t>(cfg.n_batch)) {
+      const std::int32_t chunk =
+          std::min<std::int32_t>(static_cast<std::int32_t>(cfg.n_batch), n_prompt - off);
+      llama_batch_ext_clear(batch);
+      for (std::int32_t i = 0; i < chunk; ++i) {
+        const std::int32_t idx = llama_batch_ext_add_token(batch, 0, prompt_toks[off + i]);
+        const llama_pos p = off + i;
+        llama_batch_ext_set_pos(batch, idx, &p);
+      }
+      const bool is_last_chunk = (off + chunk == n_prompt);
+      if (is_last_chunk) {
+        llama_batch_ext_set_output_logits(batch, chunk - 1, true);
+      }
+      const std::int32_t prc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+      node_tracer.first_graph_done = true;
+      node_tracer.close();
+      if (prc != 0) {
+        llama_batch_ext_free(batch);
+        llama_free(ctx);
+        llama_model_free(model);
+        res.status = INKLING_ERR_INTERNAL;
+        res.error_message = "prefill llama_process failed with code " + std::to_string(prc);
+        return res;
+      }
+      if ((off % (static_cast<std::int32_t>(cfg.n_batch) * 2)) == 0) {
+        update_mem_samples();
+      }
+    }
+    const auto t_prefill1 = std::chrono::steady_clock::now();
+    res.prefill_ms = elapsed_ms(t_prefill0, t_prefill1);
   }
-  const auto t_prefill1 = std::chrono::steady_clock::now();
-  res.prefill_ms = elapsed_ms(t_prefill0, t_prefill1);
+  res.actual_filled_prefix_tokens = static_cast<std::uint32_t>(n_prompt);
 
   float* prefill_logits = llama_get_logits_ith(ctx, -1);
   if (prefill_logits == nullptr) {
@@ -901,34 +1468,32 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     return res;
   }
 
-  // First greedy token comes from prefill logits; step 0 boundary also starts decode.
-  const auto update_mem_samples = [&]() {
-    const ObservedMemorySnapshot m = read_linux_proc_observed();
-    if (m.vm_rss_bytes > res.mem_peak_after_infer.vm_rss_bytes) {
-      res.mem_peak_after_infer = m;
-    }
-    if (m.mem_available_bytes > 0 && m.mem_available_bytes < res.mem_available_min_bytes) {
-      res.mem_available_min_bytes = m.mem_available_bytes;
-    }
-  };
-
   std::uint32_t split_step =
       cfg.kv_ckpt_split_step > 0 ? cfg.kv_ckpt_split_step : (cfg.n_predict / 2);
   if (cfg.n_predict < 2) split_step = 0;
   if (split_step >= cfg.n_predict) split_step = cfg.n_predict - 1;
 
   std::vector<std::uint8_t> ckpt_state_blob;
+  std::vector<float> split_boundary_logits;
   std::vector<float> first_post_split_logits;
-  std::vector<TopLogitEntry> split_boundary_top5;
+  std::vector<std::int32_t> split_committed_tokens;
+  std::uint32_t split_pos_cursor = 0;
 
   const auto t_decode0 = std::chrono::steady_clock::now();
   llama_token cur_tok = argmax_token(prefill_logits, n_vocab);
   res.step_top5_logits.push_back(extract_top5_logits(prefill_logits, n_vocab));
   res.generated_tokens.push_back(static_cast<std::int32_t>(cur_tok));
+  if (logits_bin_ofs.is_open()) {
+    logits_bin_ofs.write(reinterpret_cast<const char*>(prefill_logits),
+                         static_cast<std::streamsize>(n_vocab) * sizeof(float));
+  }
+  if (cfg.test_kv_ckpt && !cfg.has_vision_input && split_step == 1u) {
+    split_boundary_logits.assign(prefill_logits, prefill_logits + n_vocab);
+  }
 
   double decode_step_sum_ms = 0.0;
   for (std::uint32_t step = 1; step < cfg.n_predict; ++step) {
-    if (cfg.test_kv_ckpt && split_step > 0 && step == split_step) {
+    if (cfg.test_kv_ckpt && !cfg.has_vision_input && split_step > 0 && step == split_step) {
       // Snapshot state right before feeding generated_tokens[split_step - 1] at pos = n_prompt + split_step - 1.
       const std::size_t state_sz = llama_state_seq_get_size_ext(ctx, 0, 0);
       ckpt_state_blob.resize(state_sz);
@@ -936,12 +1501,23 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
       ckpt_state_blob.resize(got);
       res.kv_ckpt_bytes = got;
       res.kv_ckpt_split_step = split_step;
-      split_boundary_top5 = res.step_top5_logits.back();
+
+      split_committed_tokens = res.prompt_tokens;
+      for (std::uint32_t k = 0; k + 1 < split_step; ++k) {
+        split_committed_tokens.push_back(res.generated_tokens[k]);
+      }
+      split_pos_cursor = static_cast<std::uint32_t>(split_committed_tokens.size());
+    }
+
+    const llama_token feed_tok =
+        res.forced_history ? static_cast<llama_token>(forced_tokens[step - 1]) : cur_tok;
+    if (res.forced_history) {
+      res.forced_input_tokens.push_back(static_cast<std::int32_t>(feed_tok));
     }
 
     const auto ts0 = std::chrono::steady_clock::now();
     llama_batch_ext_clear(batch);
-    const std::int32_t idx = llama_batch_ext_add_token(batch, 0, cur_tok);
+    const std::int32_t idx = llama_batch_ext_add_token(batch, 0, feed_tok);
     const llama_pos p = n_prompt + static_cast<llama_pos>(step - 1);
     llama_batch_ext_set_pos(batch, idx, &p);
     llama_batch_ext_set_output_logits(batch, idx, true);
@@ -965,8 +1541,16 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
       res.error_message = "decode llama_get_logits_ith returned nullptr";
       return res;
     }
-    if (cfg.test_kv_ckpt && split_step > 0 && step == split_step) {
-      first_post_split_logits.assign(step_logits, step_logits + n_vocab);
+    if (logits_bin_ofs.is_open()) {
+      logits_bin_ofs.write(reinterpret_cast<const char*>(step_logits),
+                           static_cast<std::streamsize>(n_vocab) * sizeof(float));
+    }
+    if (cfg.test_kv_ckpt && !cfg.has_vision_input && split_step > 0) {
+      if (step + 1u == split_step) {
+        split_boundary_logits.assign(step_logits, step_logits + n_vocab);
+      } else if (step == split_step) {
+        first_post_split_logits.assign(step_logits, step_logits + n_vocab);
+      }
     }
 
     const double step_ms = elapsed_ms(ts0, ts1);
@@ -983,6 +1567,14 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   }
   const auto t_decode1 = std::chrono::steady_clock::now();
   disk_io.track_infer_counters = false;
+  if (logits_bin_ofs.is_open()) {
+    logits_bin_ofs.flush();
+    logits_bin_ofs.close();
+  }
+
+  res.actual_total_tokens_processed =
+      res.actual_filled_prefix_tokens + static_cast<std::uint32_t>(res.generated_tokens.size());
+  res.qualified_filled_length_tokens = res.actual_total_tokens_processed;
 
   llama_inkling_ctx_stats_t cstats_post{};
   if (llama_inkling_context_get_stats(ctx, &cstats_post)) {
@@ -993,6 +1585,25 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
         std::max(res.compute_sched_cpu_bytes, cstats_post.compute_sched_cpu_bytes);
     res.compute_sched_vk_bytes =
         std::max(res.compute_sched_vk_bytes, cstats_post.compute_sched_vk_bytes);
+    res.vk_prealloc_bytes = std::max(res.vk_prealloc_bytes, cstats_post.vk_prealloc_bytes);
+    res.reserved_graph_measured = to_measured_breakdown(cstats_post.reserved_graph);
+    res.executed_live_graph_peak_measured = to_measured_breakdown(cstats_post.executed_graph_peak);
+
+    const LiveGraphFootprint infer_lg =
+        live_graph_from_measured(cstats_post.reserved_graph, cstats_post.executed_graph_peak);
+    gov.set_live_graph(infer_lg);
+    actual_acct.live_graph_peak_bytes = infer_lg.total_bytes();
+    actual_acct.vulkan_driver_overhead_bytes = res.vk_prealloc_bytes;
+    gov.set_app_managed(actual_acct);
+    res.app_managed_peak_bytes =
+        std::max(res.app_managed_peak_bytes, actual_acct.total_peak_bytes());
+    const AdmissionDecision infer_dec = gov.recheck_admission(AdmissionTrigger::ContextGrowth);
+    if (!infer_dec.admitted) {
+      res.budget_rejected = true;
+      res.status = infer_dec.status;
+      res.error_message = "Post-inference measured live-graph budget gate rejected run: " +
+                          infer_dec.reason;
+    }
   }
 
   std::uint64_t rchar_i1 = 0, rbytes_i1 = 0;
@@ -1034,17 +1645,21 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   }
   res.generated_text = gen_str;
 
-  // 6. Verify kv_ckpt_v1 round-trip cleanly after baseline measurements finish.
-  if (cfg.test_kv_ckpt && !ckpt_state_blob.empty() && split_step > 0) {
+  // Destroy uninterrupted context BEFORE checkpoint verification so resume creates a
+  // brand-new llama_context cleanly without doubling KV/MoE allocations on mobile.
+  llama_batch_ext_free(batch);
+  batch = nullptr;
+  llama_free(ctx);
+  ctx = nullptr;
+
+  // 6. Verify kv_ckpt_v1 contract in a fresh context (or explicit media refusal for vision).
+  res.kv_ckpt_requested = cfg.test_kv_ckpt;
+  if (cfg.test_kv_ckpt && !res.budget_rejected) {
     res.kv_ckpt_tested = true;
     const fs::path ckpt_dir = fs::path(cfg.kv_ckpt_dir.empty() ? "/tmp" : cfg.kv_ckpt_dir);
     std::error_code ec;
     fs::create_directories(ckpt_dir, ec);
     const fs::path ckpt_path = ckpt_dir / ("track1_g1_" + std::to_string(::getpid()) + ".inkv");
-
-    const Sha256Digest prompt_sha = sha256_bytes(
-        res.prompt_tokens.data(), res.prompt_tokens.size() * sizeof(std::int32_t));
-    const Sha256Digest ns_sha = sha256_bytes("track1_g1_text_only", 19);
 
     KvCheckpointProducerIdentity prod{};
     prod.pack_sha256 = pack->pack_sha256();
@@ -1069,95 +1684,183 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
     reader.full_type_k = prod.full_type_k;
     reader.full_type_v = prod.full_type_v;
     reader.max_ctx_capacity = cfg.n_ctx;
-
     KvNumericalSettings num{};
-    KvStateSnapshot snap{};
-    snap.has_media = false;
-    snap.pos = n_prompt + static_cast<std::int64_t>(split_step - 1);
-    snap.prompt_sha256 = prompt_sha;
-    snap.namespace_sha256 = ns_sha;
-    for (std::uint32_t p = 0; p < static_cast<std::uint32_t>(n_prompt + split_step - 1); ++p) {
-      snap.full_positions.push_back(p);
-    }
-    snap.full_kv_bytes = std::move(ckpt_state_blob);
-    for (const auto& tl : split_boundary_top5) {
-      snap.boundary_logits.push_back(tl.logit);
-    }
 
-    std::string ckpt_err;
-    if (KvCheckpointStore::save_v1(ckpt_path.string(), prod, num, snap, &ckpt_err) != INKLING_OK) {
-      res.kv_ckpt_error = "save_v1 failed: " + ckpt_err;
+    if (cfg.has_vision_input) {
+      KvStateSnapshot media_snap{};
+      media_snap.has_media = true;
+      media_snap.pos = static_cast<std::uint32_t>(n_prompt);
+      media_snap.prompt_sha256 = hash_committed_tokens_v1(res.prompt_tokens, media_snap.pos);
+      media_snap.namespace_sha256 =
+          hash_namespace_template_v1(cfg.session_namespace, cfg.chat_template_id);
+      std::string merr;
+      const inkling_status_t mrc =
+          KvCheckpointStore::save_v1(ckpt_path.string(), prod, num, media_snap, &merr);
+      res.kv_ckpt_media_rejected =
+          (mrc == INKLING_ERR_MEDIA_CKPT_REJECTED_V1 && !fs::exists(ckpt_path, ec));
+      res.kv_ckpt_passed = res.kv_ckpt_media_rejected;
+      if (!res.kv_ckpt_passed) {
+        res.kv_ckpt_error = "Media checkpoint save_v1 was not cleanly rejected: " + merr;
+      }
+      fs::remove(ckpt_path, ec);
+    } else if (split_step == 0 || split_step >= cfg.n_predict || ckpt_state_blob.empty() ||
+               split_boundary_logits.size() != static_cast<std::size_t>(n_vocab)) {
+      res.kv_ckpt_skipped = true;
+      res.kv_ckpt_passed = false;
+      res.kv_ckpt_error =
+          "Requested kv_ckpt_v1 check skipped due to invalid split_step, state blob, or boundary logits";
     } else {
-      KvStateSnapshot loaded{};
-      if (KvCheckpointStore::load_v1(ckpt_path.string(), reader, num, prompt_sha, ns_sha, 1,
-                                     &loaded, &ckpt_err) != INKLING_OK) {
-        res.kv_ckpt_error = "load_v1 failed: " + ckpt_err;
+      const Sha256Digest committed_sha =
+          hash_committed_tokens_v1(split_committed_tokens, split_pos_cursor);
+      const Sha256Digest ns_sha =
+          hash_namespace_template_v1(cfg.session_namespace, cfg.chat_template_id);
+      res.kv_ckpt_committed_token_count = split_pos_cursor;
+      res.kv_ckpt_committed_sha256_hex = digest_to_hex(committed_sha);
+      res.kv_ckpt_namespace_sha256_hex = digest_to_hex(ns_sha);
+
+      KvStateSnapshot snap{};
+      snap.has_media = false;
+      snap.pos = split_pos_cursor;
+      snap.prompt_sha256 = committed_sha;
+      snap.namespace_sha256 = ns_sha;
+      const std::uint32_t swa_beg = (split_pos_cursor > 1024u) ? (split_pos_cursor - 1024u) : 0u;
+      for (std::uint32_t p = swa_beg; p < split_pos_cursor; ++p) {
+        snap.swa_positions.push_back(static_cast<std::int32_t>(p));
+      }
+      for (std::uint32_t p = 0; p < split_pos_cursor; ++p) {
+        snap.full_positions.push_back(static_cast<std::int32_t>(p));
+      }
+      snap.full_kv_bytes = std::move(ckpt_state_blob);
+      snap.boundary_logits = split_boundary_logits;
+
+      std::string ckpt_err;
+      if (KvCheckpointStore::save_v1(ckpt_path.string(), prod, num, snap, &ckpt_err) != INKLING_OK) {
+        res.kv_ckpt_error = "save_v1 failed: " + ckpt_err;
       } else {
-        llama_memory_t mem = llama_get_memory(ctx);
-        llama_memory_clear(mem, true);
-        const std::size_t applied = llama_state_seq_set_data_ext(
-            ctx, loaded.full_kv_bytes.data(), loaded.full_kv_bytes.size(), 0, 0);
-        res.kv_ckpt_resumed_pos_max =
-            static_cast<std::int32_t>(llama_memory_seq_pos_max(mem, 0));
-        if (applied != loaded.full_kv_bytes.size()) {
-          res.kv_ckpt_error = "llama_state_seq_set_data_ext restored " + std::to_string(applied) +
-                              " bytes vs expected " + std::to_string(loaded.full_kv_bytes.size());
+        KvStateSnapshot loaded{};
+        if (KvCheckpointStore::load_v1(ckpt_path.string(), reader, num, committed_sha, ns_sha, 1,
+                                       &loaded, &ckpt_err) != INKLING_OK) {
+          res.kv_ckpt_error = "load_v1 failed: " + ckpt_err;
         } else {
-          bool resume_ok = true;
-          llama_token r_tok = res.generated_tokens[split_step - 1];
-          for (std::uint32_t rstep = split_step; rstep < cfg.n_predict; ++rstep) {
-            llama_batch_ext_clear(batch);
-            const std::int32_t idx = llama_batch_ext_add_token(batch, 0, r_tok);
-            const llama_pos rp = n_prompt + static_cast<llama_pos>(rstep - 1);
-            llama_batch_ext_set_pos(batch, idx, &rp);
-            llama_batch_ext_set_output_logits(batch, idx, true);
-            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-              res.kv_ckpt_error = "resumed llama_process failed";
-              resume_ok = false;
-              break;
-            }
-            float* rlogits = llama_get_logits_ith(ctx, -1);
-            if (rlogits == nullptr) {
-              res.kv_ckpt_error = "resumed llama_get_logits_ith nullptr";
-              resume_ok = false;
-              break;
-            }
-            if (rstep == split_step && !first_post_split_logits.empty()) {
-              double max_diff = 0.0;
-              for (std::int32_t v = 0; v < n_vocab; ++v) {
-                max_diff = std::max(
-                    max_diff, static_cast<double>(std::fabs(rlogits[v] - first_post_split_logits[v])));
+          res.kv_ckpt_boundary_logits_count =
+              static_cast<std::uint32_t>(loaded.boundary_logits.size());
+          std::int32_t selected_tok = -1;
+          double boundary_diff = -1.0;
+          const inkling_status_t b_rc = validate_boundary_logits_v1(
+              loaded.boundary_logits, split_boundary_logits, static_cast<std::size_t>(n_vocab),
+              cfg.kv_ckpt_max_logit_diff, &selected_tok, &boundary_diff, &ckpt_err);
+          res.kv_ckpt_boundary_selected_token = selected_tok;
+          res.kv_ckpt_boundary_max_abs_logit_diff = boundary_diff;
+
+          if (loaded.pos != split_pos_cursor || loaded.full_positions != snap.full_positions) {
+            res.kv_ckpt_error = "loaded checkpoint pos/full_positions mismatch";
+          } else if (b_rc != INKLING_OK || selected_tok < 0) {
+            res.kv_ckpt_error = "boundary logit validation failed: " + ckpt_err;
+          } else if (selected_tok != res.generated_tokens[split_step - 1]) {
+            res.kv_ckpt_error = "file-selected boundary token " + std::to_string(selected_tok) +
+                                " diverged from uninterrupted token " +
+                                std::to_string(res.generated_tokens[split_step - 1]);
+          } else {
+            llama_context_params fresh_cparams = cparams;
+            fresh_cparams.cb_eval = nullptr;
+            fresh_cparams.cb_eval_user_data = nullptr;
+            llama_context* fresh_ctx = llama_init_from_model(model, fresh_cparams);
+            res.kv_ckpt_fresh_context_used = (fresh_ctx != nullptr);
+            if (fresh_ctx == nullptr) {
+              res.kv_ckpt_error = "fresh llama_init_from_model returned nullptr";
+            } else {
+              llama_batch_ext* fresh_batch = llama_batch_ext_init(fresh_ctx);
+              llama_memory_t fresh_mem = llama_get_memory(fresh_ctx);
+              if (fresh_batch == nullptr) {
+                res.kv_ckpt_error = "fresh llama_batch_ext_init returned nullptr";
+              } else {
+                const std::size_t applied = llama_state_seq_set_data_ext(
+                    fresh_ctx, loaded.full_kv_bytes.data(), loaded.full_kv_bytes.size(), 0, 0);
+                res.kv_ckpt_resumed_pos_max =
+                    static_cast<std::int32_t>(llama_memory_seq_pos_max(fresh_mem, 0));
+                if (applied != loaded.full_kv_bytes.size()) {
+                  res.kv_ckpt_error =
+                      "llama_state_seq_set_data_ext restored " + std::to_string(applied) +
+                      " bytes vs expected " + std::to_string(loaded.full_kv_bytes.size());
+                } else if (res.kv_ckpt_resumed_pos_max !=
+                           static_cast<std::int32_t>(loaded.pos) - 1) {
+                  res.kv_ckpt_error = "fresh context resumed_pos_max " +
+                                      std::to_string(res.kv_ckpt_resumed_pos_max) +
+                                      " != expected " +
+                                      std::to_string(static_cast<std::int32_t>(loaded.pos) - 1);
+                } else {
+                  bool resume_ok = true;
+                  // Select first resumed token strictly from the checkpoint file's boundary logits.
+                  llama_token r_tok = static_cast<llama_token>(selected_tok);
+                  for (std::uint32_t rstep = split_step; rstep < cfg.n_predict; ++rstep) {
+                    llama_batch_ext_clear(fresh_batch);
+                    const std::int32_t idx = llama_batch_ext_add_token(fresh_batch, 0, r_tok);
+                    const llama_pos rp =
+                        static_cast<llama_pos>(loaded.pos) + static_cast<llama_pos>(rstep - split_step);
+                    llama_batch_ext_set_pos(fresh_batch, idx, &rp);
+                    llama_batch_ext_set_output_logits(fresh_batch, idx, true);
+                    if (llama_process(fresh_ctx, LLAMA_PROCESS_TYPE_DECODE, fresh_batch) != 0) {
+                      res.kv_ckpt_error = "fresh resumed llama_process failed";
+                      resume_ok = false;
+                      break;
+                    }
+                    float* rlogits = llama_get_logits_ith(fresh_ctx, -1);
+                    if (rlogits == nullptr) {
+                      res.kv_ckpt_error = "fresh resumed llama_get_logits_ith nullptr";
+                      resume_ok = false;
+                      break;
+                    }
+                    if (rstep == split_step && !first_post_split_logits.empty()) {
+                      double max_diff = 0.0;
+                      for (std::int32_t v = 0; v < n_vocab; ++v) {
+                        max_diff = std::max(
+                            max_diff,
+                            static_cast<double>(std::fabs(rlogits[v] - first_post_split_logits[v])));
+                      }
+                      res.kv_ckpt_max_abs_first_logit_diff = max_diff;
+                    }
+                    r_tok = argmax_token(rlogits, n_vocab);
+                    res.kv_ckpt_resumed_tokens.push_back(static_cast<std::int32_t>(r_tok));
+                  }
+                  if (resume_ok) {
+                    bool all_match =
+                        (res.kv_ckpt_resumed_tokens.size() == (cfg.n_predict - split_step));
+                    for (std::size_t k = 0; k < res.kv_ckpt_resumed_tokens.size() && all_match; ++k) {
+                      if (res.kv_ckpt_resumed_tokens[k] != res.generated_tokens[split_step + k]) {
+                        all_match = false;
+                      }
+                    }
+                    const bool first_logit_ok =
+                        (res.kv_ckpt_max_abs_first_logit_diff >= 0.0 &&
+                         res.kv_ckpt_max_abs_first_logit_diff <= cfg.kv_ckpt_max_logit_diff);
+                    const bool boundary_logit_ok =
+                        (res.kv_ckpt_boundary_max_abs_logit_diff >= 0.0 &&
+                         res.kv_ckpt_boundary_max_abs_logit_diff <= cfg.kv_ckpt_max_logit_diff);
+                    res.kv_ckpt_passed = all_match && first_logit_ok && boundary_logit_ok;
+                    if (!all_match) {
+                      res.kv_ckpt_error = "resumed tokens diverged from uninterrupted run";
+                    } else if (!first_logit_ok || !boundary_logit_ok) {
+                      res.kv_ckpt_error = "logit diff exceeded tolerance";
+                    }
+                  }
+                }
               }
-              res.kv_ckpt_max_abs_first_logit_diff = max_diff;
-            }
-            r_tok = argmax_token(rlogits, n_vocab);
-            res.kv_ckpt_resumed_tokens.push_back(static_cast<std::int32_t>(r_tok));
-          }
-          if (resume_ok) {
-            bool all_match = (res.kv_ckpt_resumed_tokens.size() == (cfg.n_predict - split_step));
-            for (std::size_t k = 0; k < res.kv_ckpt_resumed_tokens.size() && all_match; ++k) {
-              if (res.kv_ckpt_resumed_tokens[k] != res.generated_tokens[split_step + k]) {
-                all_match = false;
-              }
-            }
-            res.kv_ckpt_passed = all_match;
-            if (!all_match) {
-              res.kv_ckpt_error = "resumed tokens diverged from uninterrupted run";
+              if (fresh_batch != nullptr) llama_batch_ext_free(fresh_batch);
+              llama_free(fresh_ctx);
             }
           }
         }
       }
+      fs::remove(ckpt_path, ec);
     }
-    fs::remove(ckpt_path, ec);
   }
 
-  llama_batch_ext_free(batch);
-  llama_free(ctx);
   llama_model_free(model);
 
   res.passed = !res.budget_rejected &&
                (res.generated_tokens.size() == cfg.n_predict) &&
-               (!res.kv_ckpt_tested || res.kv_ckpt_passed);
+               (!res.kv_ckpt_requested ||
+                (!res.kv_ckpt_skipped && res.kv_ckpt_tested && res.kv_ckpt_passed));
   return res;
 }
 
@@ -1166,9 +1869,11 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "{\n";
   os << "  \"passed\": " << (res.passed ? "true" : "false") << ",\n";
   os << "  \"budget_rejected\": " << (res.budget_rejected ? "true" : "false") << ",\n";
+  os << "  \"forced_history\": " << (res.forced_history ? "true" : "false") << ",\n";
   os << "  \"status\": " << static_cast<int>(res.status) << ",\n";
   os << "  \"error\": \"" << json_esc(res.error_message) << "\",\n";
   os << "  \"prompt_id\": \"" << json_esc(cfg.prompt_id) << "\",\n";
+  os << "  \"chat_template_id\": \"" << json_esc(cfg.chat_template_id) << "\",\n";
   os << "  \"backend\": \"" << json_esc(res.backend_name) << "\",\n";
   os << "  \"mode\": \"" << json_esc(res.mode_name) << "\",\n";
   os << "  \"model_path\": \"" << json_esc(cfg.model_path) << "\",\n";
@@ -1181,14 +1886,37 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "    \"n_threads\": " << cfg.n_threads << ",\n";
   os << "    \"n_threads_batch\": " << cfg.n_threads_batch << ",\n";
   os << "    \"n_predict\": " << cfg.n_predict << ",\n";
+  os << "    \"fill_prefix_tokens\": " << cfg.fill_prefix_tokens << ",\n";
   os << "    \"moe_cache_mib\": " << cfg.moe_cache_mib << ",\n";
   os << "    \"staging_ring_cap_mib\": " << cfg.staging_ring_cap_mib << ",\n";
   os << "    \"flash_attn\": " << (cfg.flash_attn ? "true" : "false") << ",\n";
   os << "    \"kv_dtype\": \"F16\",\n";
+  os << "    \"vision_use_gpu\": " << (cfg.vision_use_gpu ? "true" : "false") << ",\n";
+  os << "    \"kv_ckpt_max_logit_diff\": " << cfg.kv_ckpt_max_logit_diff << ",\n";
   os << "    \"odirect_requested\": " << (cfg.use_odirect ? "true" : "false") << ",\n";
   os << "    \"odirect_active\": " << (res.odirect_active ? "true" : "false") << ",\n";
   os << "    \"use_extra_bufts\": " << (cfg.use_extra_bufts ? "true" : "false") << ",\n";
   os << "    \"posix_fadvise_dontneed\": " << (cfg.posix_fadvise_dontneed ? "true" : "false") << "\n";
+  os << "  },\n";
+
+  os << "  \"context_qualification\": {\n";
+  os << "    \"allocated_ctx_capacity\": " << cfg.n_ctx << ",\n";
+  os << "    \"reserved_graph_n_kv\": " << res.reserved_graph_measured.max_n_kv << ",\n";
+  os << "    \"actual_filled_prefix_tokens\": " << res.actual_filled_prefix_tokens << ",\n";
+  os << "    \"actual_total_tokens_processed\": " << res.actual_total_tokens_processed << ",\n";
+  os << "    \"executed_graph_n_kv_max\": " << res.executed_live_graph_peak_measured.max_n_kv << ",\n";
+  os << "    \"qualified_filled_length_tokens\": " << res.qualified_filled_length_tokens << "\n";
+  os << "  },\n";
+
+  os << "  \"vision\": {\n";
+  os << "    \"enabled\": " << (cfg.has_vision_input ? "true" : "false") << ",\n";
+  os << "    \"mmproj_sha256\": \"" << json_esc(res.mmproj_sha256_hex) << "\",\n";
+  os << "    \"mmproj_size_bytes\": " << res.mmproj_size_bytes << ",\n";
+  os << "    \"vision_rgb_sha256\": \"" << json_esc(res.vision_rgb_sha256_hex) << "\",\n";
+  os << "    \"image_tokens\": " << res.vision_image_tokens << ",\n";
+  os << "    \"encode_ms\": " << res.vision_encode_ms << ",\n";
+  os << "    \"used_gpu\": " << (res.vision_used_gpu ? "true" : "false") << ",\n";
+  os << "    \"unloaded_before_decode\": " << (res.vision_unloaded_before_decode ? "true" : "false") << "\n";
   os << "  },\n";
 
   os << "  \"prompt_tokens\": [";
@@ -1197,6 +1925,15 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
     os << res.prompt_tokens[i];
   }
   os << "],\n";
+
+  if (!res.forced_input_tokens.empty()) {
+    os << "  \"forced_input_tokens\": [";
+    for (std::size_t i = 0; i < res.forced_input_tokens.size(); ++i) {
+      if (i > 0) os << ", ";
+      os << res.forced_input_tokens[i];
+    }
+    os << "],\n";
+  }
 
   os << "  \"generated_tokens\": [";
   for (std::size_t i = 0; i < res.generated_tokens.size(); ++i) {
@@ -1219,11 +1956,21 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "  ],\n";
 
   os << "  \"kv_checkpoint_v1\": {\n";
+  os << "    \"requested\": " << (res.kv_ckpt_requested ? "true" : "false") << ",\n";
   os << "    \"tested\": " << (res.kv_ckpt_tested ? "true" : "false") << ",\n";
   os << "    \"passed\": " << (res.kv_ckpt_passed ? "true" : "false") << ",\n";
+  os << "    \"skipped\": " << (res.kv_ckpt_skipped ? "true" : "false") << ",\n";
+  os << "    \"fresh_context_used\": " << (res.kv_ckpt_fresh_context_used ? "true" : "false") << ",\n";
+  os << "    \"media_rejected\": " << (res.kv_ckpt_media_rejected ? "true" : "false") << ",\n";
   os << "    \"error\": \"" << json_esc(res.kv_ckpt_error) << "\",\n";
   os << "    \"state_bytes\": " << res.kv_ckpt_bytes << ",\n";
   os << "    \"split_step\": " << res.kv_ckpt_split_step << ",\n";
+  os << "    \"committed_token_count\": " << res.kv_ckpt_committed_token_count << ",\n";
+  os << "    \"committed_sha256\": \"" << json_esc(res.kv_ckpt_committed_sha256_hex) << "\",\n";
+  os << "    \"namespace_sha256\": \"" << json_esc(res.kv_ckpt_namespace_sha256_hex) << "\",\n";
+  os << "    \"boundary_logits_count\": " << res.kv_ckpt_boundary_logits_count << ",\n";
+  os << "    \"boundary_selected_token\": " << res.kv_ckpt_boundary_selected_token << ",\n";
+  os << "    \"boundary_max_abs_logit_diff\": " << res.kv_ckpt_boundary_max_abs_logit_diff << ",\n";
   os << "    \"resumed_pos_max\": " << res.kv_ckpt_resumed_pos_max << ",\n";
   os << "    \"max_abs_first_logit_diff\": " << res.kv_ckpt_max_abs_first_logit_diff << ",\n";
   os << "    \"resumed_tokens\": [";
@@ -1266,6 +2013,9 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "    \"model_vulkan_bytes\": " << res.model_vulkan_bytes << ",\n";
   os << "    \"model_disk_declared_bytes\": " << res.model_disk_declared_bytes << ",\n";
   os << "    \"kv_memory_bytes\": " << res.kv_memory_bytes << ",\n";
+  os << "    \"kv_swa_bytes\": " << res.kv_swa_bytes << ",\n";
+  os << "    \"kv_full_bytes\": " << res.kv_full_bytes << ",\n";
+  os << "    \"conv_state_bytes\": " << res.conv_state_bytes << ",\n";
   os << "    \"moe_cache_bytes\": " << res.moe_cache_bytes << ",\n";
   os << "    \"moe_cache_groups\": " << res.moe_cache_groups << ",\n";
   os << "    \"moe_cache_max_bank_bytes\": " << res.moe_cache_max_bank_bytes << ",\n";
@@ -1294,7 +2044,12 @@ std::string track1_result_to_json(const Track1RunResult& res, const Track1RunCon
   os << "    \"vulkan_budget_ext_present\": " << (res.vulkan_budget_ext_present ? "true" : "false") << ",\n";
   os << "    \"vk_heap0_static_bytes\": " << res.vk_heap0_static_bytes << ",\n";
   os << "    \"vk_heap0_budget_bytes\": " << res.vk_heap0_budget_bytes << ",\n";
-  os << "    \"vk_heap0_usage_bytes\": " << res.vk_heap0_usage_bytes << "\n";
+  os << "    \"vk_heap0_usage_bytes\": " << res.vk_heap0_usage_bytes << ",\n";
+  write_graph_mem_json(os, "reserved_graph_measured", res.reserved_graph_measured, "    ");
+  os << ",\n";
+  write_graph_mem_json(os, "executed_live_graph_peak_measured",
+                       res.executed_live_graph_peak_measured, "    ");
+  os << "\n";
   os << "  }\n";
   os << "}\n";
   return os.str();

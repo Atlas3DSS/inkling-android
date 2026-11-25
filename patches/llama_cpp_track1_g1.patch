@@ -13,10 +13,18 @@ index ed5ea5f..71d3630 100644
  }
  #endif
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index a9d60d6..872366a 100644
+index a9d60d6..b7f529c 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -16449,6 +16449,34 @@ bool ggml_backend_is_vk(ggml_backend_t backend) {
+@@ -4300,6 +4300,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+ 
+         if (device->subgroup_shuffle &&
+             device->vendor_id != VK_VENDOR_ID_INTEL &&   // Do not enable collectives on Intel, see PR 14316.
++            device->vendor_id != VK_VENDOR_ID_QUALCOMM && // Avoid subgroupShuffle across warp64 in conv2d_mm on Adreno.
+             allow_collectives_nv &&
+             allow_collectives_amd) {
+             use_collectives = 1;
+@@ -16449,6 +16450,34 @@ bool ggml_backend_is_vk(ggml_backend_t backend) {
      return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_vk_guid());
  }
  
@@ -51,7 +59,7 @@ index a9d60d6..872366a 100644
  int ggml_backend_vk_get_device_count() {
      return ggml_vk_get_device_count();
  }
-@@ -17479,6 +17507,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -17479,6 +17508,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
      if (strcmp(name, "ggml_backend_fusion_set_enabled") == 0) {
          return (void *) ggml_backend_vk_fusion_set_enabled;
      }
@@ -65,7 +73,7 @@ index a9d60d6..872366a 100644
  }
  
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
-index 911ceac..c91dcdf 100644
+index 911ceac..5051939 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl
 @@ -121,9 +121,16 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
@@ -88,6 +96,192 @@ index 911ceac..c91dcdf 100644
  }
  #endif
  
+@@ -238,19 +245,20 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     const uint ib8 = (iqs / 8) % 4;
+     const uint qs = data_a[a_offset + ib].qs[8 * ib32 + ib8];
+     // Scales are stored as packed 7+7+7+7+4 bits (4 sign tuples and 1 int4 scale)
+-    const uint signs = pack32(u16vec2(data_a_packed16[a_offset + ib].qs[4 * ib32 + 2],
+-        data_a_packed16[a_offset + ib].qs[4 * ib32 + 3]));
++    // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32) on Qualcomm Adreno compiler.
++    const uint signs = uint(data_a_packed16[a_offset + ib].qs[4 * ib32 + 2]) |
++        (uint(data_a_packed16[a_offset + ib].qs[4 * ib32 + 3]) << 16);
+     const float db = 0.25 * (0.5 + (signs >> 28));
+     const uint sign7 = bitfieldExtract(signs, 7 * int(ib8), 7);
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const uint grid_w = iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+-        grid.x * (sign0 ? -1.0 : 1.0),
+-        grid.y * (sign1 ? -1.0 : 1.0)
++        float(grid_w & 0xFFu) * (sign0 ? -1.0 : 1.0),
++        float((grid_w >> 8) & 0xFFu) * (sign1 ? -1.0 : 1.0)
+     );
+ }
+ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+@@ -258,14 +266,20 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     const uint ib8 = (iqs / 8) % 4;
+     const uint qs = data_a[a_offset + ib].qs[8 * ib32 + ib8];
+     // Scales are stored as packed 7+7+7+7+4 bits (4 sign tuples and 1 int4 scale)
+-    const uint signs = pack32(u16vec2(data_a_packed16[a_offset + ib].qs[4 * ib32 + 2],
+-        data_a_packed16[a_offset + ib].qs[4 * ib32 + 3]));
++    const uint signs = uint(data_a_packed16[a_offset + ib].qs[4 * ib32 + 2]) |
++        (uint(data_a_packed16[a_offset + ib].qs[4 * ib32 + 3]) << 16);
+     const float db = 0.25 * (0.5 + (signs >> 28));
+     const uint sign7 = bitfieldExtract(signs, 7 * int(ib8), 7);
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4)));
++    const uint grid_w = iq2xxs_grid[qs][(iqs % 8) / 4] >> (8 * (iqs % 4));
++    const vec4 grid = vec4(
++        float(grid_w & 0xFFu),
++        float((grid_w >> 8) & 0xFFu),
++        float((grid_w >> 16) & 0xFFu),
++        float((grid_w >> 24) & 0xFFu)
++    );
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+@@ -370,19 +384,20 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+     const uint is = QUANT_K / 4 + 4 * ib32;
+     const uint qs = data_a[a_offset + ib].qs[ib4];
+     // Scales are stored as packed 7+7+7+7+4 bits (4 sign tuples and 1 int4 scale)
+-    const uint signs = pack32(u16vec2(data_a_packed16[a_offset + ib].qs[is / 2],
+-        data_a_packed16[a_offset + ib].qs[is / 2 + 1]));
++    // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32) on Qualcomm Adreno compiler.
++    const uint signs = uint(data_a_packed16[a_offset + ib].qs[is / 2]) |
++        (uint(data_a_packed16[a_offset + ib].qs[is / 2 + 1]) << 16);
+     const float db = 0.5 * (0.5 + (signs >> 28));
+     const uint sign7 = bitfieldExtract(signs, 7 * (int(ib4 / 2) % 4), 7);
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq3xxs_grid[qs] >> (8 * (iqs % 4)));
++    const uint grid_w = iq3xxs_grid[qs] >> (8 * (iqs % 4));
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     return db * vec2(
+-        grid.x * (sign0 ? -1.0 : 1.0),
+-        grid.y * (sign1 ? -1.0 : 1.0)
++        float(grid_w & 0xFFu) * (sign0 ? -1.0 : 1.0),
++        float((grid_w >> 8) & 0xFFu) * (sign1 ? -1.0 : 1.0)
+     );
+ }
+ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+@@ -390,14 +405,20 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+     const uint ib32 = iqs / 32;
+     const uint is = QUANT_K / 4 + 4 * ib32;
+     const uint qs = data_a[a_offset + ib].qs[ib4];
+-    const uint signs = pack32(u16vec2(data_a_packed16[a_offset + ib].qs[is / 2],
+-        data_a_packed16[a_offset + ib].qs[is / 2 + 1]));
++    const uint signs = uint(data_a_packed16[a_offset + ib].qs[is / 2]) |
++        (uint(data_a_packed16[a_offset + ib].qs[is / 2 + 1]) << 16);
+     const float db = 0.5 * (0.5 + (signs >> 28));
+     const uint sign7 = bitfieldExtract(signs, 7 * (int(ib4 / 2) % 4), 7);
+     // Add parity bit
+     const uint sign8 = sign7 | (bitCount(sign7) << 7);
+     const uint sign = sign8 >> (iqs % 8);
+-    const u8vec4 grid = unpack8(iq3xxs_grid[qs]);
++    const uint grid_w = iq3xxs_grid[qs];
++    const vec4 grid = vec4(
++        float(grid_w & 0xFFu),
++        float((grid_w >> 8) & 0xFFu),
++        float((grid_w >> 16) & 0xFFu),
++        float((grid_w >> 24) & 0xFFu)
++    );
+     bool sign0 = (sign & 1) != 0;
+     bool sign1 = (sign & 2) != 0;
+     bool sign2 = (sign & 4) != 0;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
+index aacf07d..a1ea597 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp
+@@ -22,12 +22,12 @@ void main() {
+     const uint b_idx = 256 * ib + 32 * is;
+ 
+     const float d = float(data_a[ib].d);
+-    uint signscale = pack32(u8vec4(
+-        data_a[ib].qs[8*is + 4],
+-        data_a[ib].qs[8*is + 5],
+-        data_a[ib].qs[8*is + 6],
+-        data_a[ib].qs[8*is + 7]
+-    ));
++    // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32): Qualcomm Adreno proprietary SPIR-V
++    // compiler miscompiles 8-bit vector bitcasts.
++    uint signscale = uint(data_a[ib].qs[8*is + 4])
++                   | (uint(data_a[ib].qs[8*is + 5]) << 8)
++                   | (uint(data_a[ib].qs[8*is + 6]) << 16)
++                   | (uint(data_a[ib].qs[8*is + 7]) << 24);
+     const float db = d * (0.5 + (signscale >> 28)) * 0.25;
+ 
+     [[unroll]] for (uint l = 0; l < 4; ++l) {
+@@ -35,8 +35,16 @@ void main() {
+         const uint sign8 = sign7 | (bitCount(sign7) << 7); // parity bit
+         const uint qs = data_a[ib].qs[8 * is + l];
+         const uvec2 grid = iq2xxs_grid[qs];
+-        const u8vec4 grid0 = unpack8(grid.x);
+-        const u8vec4 grid1 = unpack8(grid.y);
++        const vec4 grid0 = vec4(
++            float(grid.x & 0xFFu),
++            float((grid.x >> 8) & 0xFFu),
++            float((grid.x >> 16) & 0xFFu),
++            float((grid.x >> 24) & 0xFFu));
++        const vec4 grid1 = vec4(
++            float(grid.y & 0xFFu),
++            float((grid.y >> 8) & 0xFFu),
++            float((grid.y >> 16) & 0xFFu),
++            float((grid.y >> 24) & 0xFFu));
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db * grid0.x * ((sign8 & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db * grid0.y * ((sign8 & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db * grid0.z * ((sign8 & 4) != 0 ? -1.0 : 1.0));
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
+index 671c1f4..5d0dfc5 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp
+@@ -23,12 +23,12 @@ void main() {
+     const uint s_idx = QUANT_K / 4 + 4 * is;
+ 
+     const float d = float(data_a[ib].d);
+-    uint signscale = pack32(u8vec4(
+-        data_a[ib].qs[s_idx + 0],
+-        data_a[ib].qs[s_idx + 1],
+-        data_a[ib].qs[s_idx + 2],
+-        data_a[ib].qs[s_idx + 3]
+-    ));
++    // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32): Qualcomm Adreno proprietary SPIR-V
++    // compiler miscompiles 8-bit vector bitcasts.
++    uint signscale = uint(data_a[ib].qs[s_idx + 0])
++                   | (uint(data_a[ib].qs[s_idx + 1]) << 8)
++                   | (uint(data_a[ib].qs[s_idx + 2]) << 16)
++                   | (uint(data_a[ib].qs[s_idx + 3]) << 24);
+     const float db = d * (0.5 + (signscale >> 28)) * 0.5;
+ 
+     [[unroll]] for (uint l = 0; l < 4; ++l) {
+@@ -37,8 +37,18 @@ void main() {
+         const uint sign8 = sign7 | (bitCount(sign7) << 7);
+         const uint qs0 = data_a[ib].qs[8 * is + 2 * l];
+         const uint qs1 = data_a[ib].qs[8 * is + 2 * l + 1];
+-        const u8vec4 grid0 = unpack8(iq3xxs_grid[qs0]);
+-        const u8vec4 grid1 = unpack8(iq3xxs_grid[qs1]);
++        const uint g0 = iq3xxs_grid[qs0];
++        const uint g1 = iq3xxs_grid[qs1];
++        const vec4 grid0 = vec4(
++            float(g0 & 0xFFu),
++            float((g0 >> 8) & 0xFFu),
++            float((g0 >> 16) & 0xFFu),
++            float((g0 >> 24) & 0xFFu));
++        const vec4 grid1 = vec4(
++            float(g1 & 0xFFu),
++            float((g1 >> 8) & 0xFFu),
++            float((g1 >> 16) & 0xFFu),
++            float((g1 >> 24) & 0xFFu));
+         data_b[b_idx + 8 * l + 0] = D_TYPE(db * grid0.x * ((sign8 & 1) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 1] = D_TYPE(db * grid0.y * ((sign8 & 2) != 0 ? -1.0 : 1.0));
+         data_b[b_idx + 8 * l + 2] = D_TYPE(db * grid0.z * ((sign8 & 4) != 0 ? -1.0 : 1.0));
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
 index 4fcf7c1..47412e1 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl
@@ -107,11 +301,163 @@ index 4fcf7c1..47412e1 100644
  }
  
  #define FA_DEQUANT4_IQ4_NL(BUF) {                                                                 \
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+index f75dcf8..be0f863 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+@@ -14,16 +14,26 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+     uint ibi = a_offset + first_row * num_blocks_per_row + i;
+     [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+         const float d = float(data_a[ibi].d);
+-        const uint signscale = pack32(u16vec2(
+-            data_a_packed16[ibi].qs[4 * ib32 + 2],
+-            data_a_packed16[ibi].qs[4 * ib32 + 3]));
++        // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32): Qualcomm Adreno proprietary SPIR-V
++        // compiler miscompiles 8-bit/16-bit vector bitcasts.
++        const uint signscale = uint(data_a_packed16[ibi].qs[4 * ib32 + 2]) |
++            (uint(data_a_packed16[ibi].qs[4 * ib32 + 3]) << 16);
+         const float db = d * 0.25 * (0.5 + (signscale >> 28));
+         [[unroll]] for (uint l = 0; l < 2; ++l) {
+             const uint qs = data_a[ibi].qs[8 * ib32 + 2 * (itid & 1) + l];
+             const uint sign = bitfieldExtract(signscale, 7 * int(2 * (itid & 1) + l), 7);
+             const uint sign7 = bitCount(sign);
+-            const vec4 grid0 = vec4(unpack8(iq2xxs_grid[qs].x));
+-            const vec4 grid1 = vec4(unpack8(iq2xxs_grid[qs].y));
++            const uvec2 g = iq2xxs_grid[qs];
++            const vec4 grid0 = vec4(
++                float(g.x & 0xFFu),
++                float((g.x >> 8) & 0xFFu),
++                float((g.x >> 16) & 0xFFu),
++                float((g.x >> 24) & 0xFFu));
++            const vec4 grid1 = vec4(
++                float(g.y & 0xFFu),
++                float((g.y >> 8) & 0xFFu),
++                float((g.y >> 16) & 0xFFu),
++                float((g.y >> 24) & 0xFFu));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+index a888981..c623496 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+@@ -14,17 +14,28 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+     uint ibi = a_offset + first_row * num_blocks_per_row + i;
+     [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+         const float d = float(data_a[ibi].d);
+-        const uint signscale = pack32(u16vec2(
+-            data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32],
+-            data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32 + 1]));
++        // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32): Qualcomm Adreno proprietary SPIR-V
++        // compiler miscompiles 8-bit/16-bit vector bitcasts.
++        const uint signscale = uint(data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32]) |
++            (uint(data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32 + 1]) << 16);
+         const float db = d * 0.5 * (0.5 + (signscale >> 28));
+         [[unroll]] for (uint l = 0; l < 2; ++l) {
+             const uint qs0 = data_a[ibi].qs[8 * ib32 + 4 * (itid & 1) + 2 * l];
+             const uint qs1 = data_a[ibi].qs[8 * ib32 + 4 * (itid & 1) + 2 * l + 1];
+             const uint sign = bitfieldExtract(signscale, 7 * int(2 * (itid & 1) + l), 7);
+             const uint sign7 = bitCount(sign);
+-            const vec4 grid0 = vec4(unpack8(iq3xxs_grid[qs0]));
+-            const vec4 grid1 = vec4(unpack8(iq3xxs_grid[qs1]));
++            const uint g0 = iq3xxs_grid[qs0];
++            const uint g1 = iq3xxs_grid[qs1];
++            const vec4 grid0 = vec4(
++                float(g0 & 0xFFu),
++                float((g0 >> 8) & 0xFFu),
++                float((g0 >> 16) & 0xFFu),
++                float((g0 >> 24) & 0xFFu));
++            const vec4 grid1 = vec4(
++                float(g1 & 0xFFu),
++                float((g1 >> 8) & 0xFFu),
++                float((g1 >> 16) & 0xFFu),
++                float((g1 >> 24) & 0xFFu));
+ 
+             [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                 const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+index 3e89d91..98dd4ec 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+@@ -46,10 +46,12 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+         const uint32_t q2_u32 = ql0_u32_hi4  | qh4_u32;
+         const uint32_t q3_u32 = ql32_u32_hi4 | qh6_u32;
+ 
+-        const vec4 q0 = vec4(unpack8(q0_u32)) - 32;
+-        const vec4 q1 = vec4(unpack8(q1_u32)) - 32;
+-        const vec4 q2 = vec4(unpack8(q2_u32)) - 32;
+-        const vec4 q3 = vec4(unpack8(q3_u32)) - 32;
++        // Avoid OpBitcast %v4uchar (unpack8): Qualcomm Adreno proprietary SPIR-V compiler
++        // miscompiles 8-bit vector bitcasts.
++        const vec4 q0 = vec4(float(q0_u32 & 0xFFu), float((q0_u32 >> 8) & 0xFFu), float((q0_u32 >> 16) & 0xFFu), float((q0_u32 >> 24) & 0xFFu)) - 32.0;
++        const vec4 q1 = vec4(float(q1_u32 & 0xFFu), float((q1_u32 >> 8) & 0xFFu), float((q1_u32 >> 16) & 0xFFu), float((q1_u32 >> 24) & 0xFFu)) - 32.0;
++        const vec4 q2 = vec4(float(q2_u32 & 0xFFu), float((q2_u32 >> 8) & 0xFFu), float((q2_u32 >> 16) & 0xFFu), float((q2_u32 >> 24) & 0xFFu)) - 32.0;
++        const vec4 q3 = vec4(float(q3_u32 & 0xFFu), float((q3_u32 >> 8) & 0xFFu), float((q3_u32 >> 16) & 0xFFu), float((q3_u32 >> 24) & 0xFFu)) - 32.0;
+ 
+         if (all_threads) {
+             sccache[csel][ix][itid] = FLOAT_TYPE(data_a[ib0 + i].scales[itid]);
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
-index 588fb73..bbc5147 100644
+index 588fb73..008d514 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
-@@ -425,9 +425,14 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+@@ -122,18 +122,25 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+ 
+     const float d = float(data_a[ib].d);
+     const uint qs = data_a[ib].qs[8 * ib32 + ib8];
+-    const uint signs = pack32(u8vec4(
+-        data_a[ib].qs[8*ib32 + 4],
+-        data_a[ib].qs[8*ib32 + 5],
+-        data_a[ib].qs[8*ib32 + 6],
+-        data_a[ib].qs[8*ib32 + 7]
+-    ));
++    // Avoid OpBitcast %v4uchar / %uint (unpack8/pack32): Qualcomm Adreno compiler miscompiles it.
++    const uint signs = uint(data_a[ib].qs[8*ib32 + 4])
++                     | (uint(data_a[ib].qs[8*ib32 + 5]) << 8)
++                     | (uint(data_a[ib].qs[8*ib32 + 6]) << 16)
++                     | (uint(data_a[ib].qs[8*ib32 + 7]) << 24);
+     const FLOAT_TYPE db = FLOAT_TYPE(d * 0.25 * (0.5 + (signs >> 28)));
+     const uint32_t sign7 = bitfieldExtract(signs, 7 * int(ib8), 7);
+     const uint sign = sign7 | (bitCount(sign7) << 7);
+     const uvec2 grid = iq2xxs_grid[qs];
+-    const vec4 grid0 = vec4(unpack8(grid.x));
+-    const vec4 grid1 = vec4(unpack8(grid.y));
++    const vec4 grid0 = vec4(
++        float(grid.x & 0xFFu),
++        float((grid.x >> 8) & 0xFFu),
++        float((grid.x >> 16) & 0xFFu),
++        float((grid.x >> 24) & 0xFFu));
++    const vec4 grid1 = vec4(
++        float(grid.y & 0xFFu),
++        float((grid.y >> 8) & 0xFFu),
++        float((grid.y >> 16) & 0xFFu),
++        float((grid.y >> 24) & 0xFFu));
+ 
+     store_a(col, k_pair, db * FLOAT_TYPEV2((sign &   1) != 0 ? -grid0.x : grid0.x,
+                                             (sign &   2) != 0 ? -grid0.y : grid0.y));
+@@ -219,15 +226,17 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+ 
+     const float d = float(data_a[ib].d);
+     const uint qs = data_a[ib].qs[iqs];
+-    const uint signs = pack32(u16vec2(
+-        data_a_packed16[ib].qs[is/2],
+-        data_a_packed16[ib].qs[is/2+1]
+-    ));
++    const uint signs = uint(data_a_packed16[ib].qs[is/2]) |
++        (uint(data_a_packed16[ib].qs[is/2+1]) << 16);
+     const float db = d * 0.5 * (0.5 + (signs >> 28));
+     const uint32_t sign7 = bitfieldExtract(signs, 7 * (int(iqs / 2) % 4), 7);
+     const uint sign = (sign7 | (bitCount(sign7) << 7)) >> (4 * (idx % 2));
+     const uint grid = iq3xxs_grid[qs];
+-    const vec4 v = db * vec4(unpack8(grid));
++    const vec4 v = db * vec4(
++        float(grid & 0xFFu),
++        float((grid >> 8) & 0xFFu),
++        float((grid >> 16) & 0xFFu),
++        float((grid >> 24) & 0xFFu));
+ 
+     store_a(col, k_pair, FLOAT_TYPEV2((sign &   1) != 0 ? -v.x : v.x,
+                                         (sign &   2) != 0 ? -v.y : v.y));
+@@ -425,9 +434,14 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
          const uint iqs = idx & 0x07;
  
          const float d = float(a_q8_0_p16.data[ib].d);
@@ -129,6 +475,16 @@ index 588fb73..bbc5147 100644
  
          store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
          store_a(col, k_pair + 1, FLOAT_TYPEV2(v.zw));
+@@ -595,7 +609,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+ 
+         const uint ql = (uint(a_q6_k_p16.data[ib].ql[qsi]) >> b) & 0x0F0F;
+         const uint qh = (uint(a_q6_k_p16.data[ib].qh[qhi]) >> qhshift) & 0x0303;
+-        const vec2 q = (vec2(unpack8(ql | (qh << 4)).xy) - 32) * dscale;
++        const uint qbits = ql | (qh << 4);
++        const vec2 q = (vec2(float(qbits & 0xFFu), float((qbits >> 8) & 0xFFu)) - 32.0) * dscale;
+ 
+         store_a(col, k_pair, FLOAT_TYPEV2(q.x, q.y));
+     } else if (MmTypeA == GGML_TYPE_TQ1_0) {
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 426c487..6c225ed 100644
 --- a/src/CMakeLists.txt
@@ -142,10 +498,10 @@ index 426c487..6c225ed 100644
      llama-kv-cache.cpp
      llama-kv-cache-iswa.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea41283..526d45a 100644
+index ea41283..6030e59 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -4,6 +4,7 @@
+@@ -4,9 +4,11 @@
  #include "llama-arch.h"
  #include "llama-graph.h"
  #include "llama-impl.h"
@@ -153,7 +509,31 @@ index ea41283..526d45a 100644
  #include "llama-batch.h"
  #include "llama-io.h"
  #include "llama-memory.h"
-@@ -3165,6 +3166,8 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
++#include "llama-memory-hybrid-iswa.h"
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+ #include "llama-moe-cache.h"
+@@ -957,6 +959,10 @@ void llama_context::sched_reserve() {
+ 
+     const int64_t t_end_us = ggml_time_us();
+ 
++    if (const llm_graph_result * rres = get_gf_res_reserve()) {
++        inkling_record_graph_peak(rres->get_gf(), /*is_reserve=*/true);
++    }
++
+     LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
+             __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
+ }
+@@ -1876,6 +1882,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         gf_res_prev_active = res;
+     }
+ 
++    inkling_record_graph_peak(res->get_gf(), /*is_reserve=*/false);
++
+     // set the input data for the input tensors
+     {
+         //const auto t_start_us = ggml_time_us();
+@@ -3165,6 +3173,8 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
  
      const int64_t n_expert    = src->ne[2];
      const size_t  expert_size = src->nb[2];
@@ -162,7 +542,7 @@ index ea41283..526d45a 100644
  
      if (ids != st.ids || (int64_t) st.used.size() != n_expert) {
          st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
-@@ -3203,7 +3206,17 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+@@ -3203,7 +3213,17 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
                  continue;
              }
              if (next < e) {
@@ -181,7 +561,7 @@ index ea41283..526d45a 100644
              }
              e   += n;
              next = e;
-@@ -3214,7 +3227,15 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+@@ -3214,7 +3234,15 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
          const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
          const size_t size    = (last + 1 - next)*expert_size + padding;
          if (size > 0) {
@@ -198,16 +578,151 @@ index ea41283..526d45a 100644
          }
  
          first = last + 1;
-@@ -4155,6 +4176,111 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+@@ -4155,6 +4183,268 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
      return ret;
  }
  
++void llama_context::inkling_record_graph_peak(const ggml_cgraph * gf, bool is_reserve) {
++    if (!gf) {
++        return;
++    }
++
++    auto starts_with = [](const char * s, const char * pfx) -> bool {
++        return s != nullptr && std::strncmp(s, pfx, std::strlen(pfx)) == 0;
++    };
++
++    const uint32_t max_layers = std::max<uint32_t>(64u, model.hparams.n_layer() + 16u);
++    auto parse_layer = [&](const char * name) -> int32_t {
++        if (!name) {
++            return -1;
++        }
++        const char * dash = std::strrchr(name, '-');
++        if (!dash || dash[1] == '\0') {
++            return -1;
++        }
++        char * endp = nullptr;
++        const long il = std::strtol(dash + 1, &endp, 10);
++        if (endp == dash + 1 || *endp != '\0' || il < 0 || static_cast<uint32_t>(il) >= max_layers - 1u) {
++            return -1;
++        }
++        return static_cast<int32_t>(il);
++    };
++
++    std::vector<uint64_t> l_scores(max_layers, 0);
++    std::vector<uint64_t> l_softmax(max_layers, 0);
++    std::vector<uint64_t> l_bias(max_layers, 0);
++    std::vector<uint64_t> l_cont(max_layers, 0);
++    std::vector<uint64_t> l_other(max_layers, 0);
++
++    llama_inkling_graph_mem_t m{};
++    m.valid = 1;
++    ggml_cgraph * gf_mut = const_cast<ggml_cgraph *>(gf);
++    m.n_nodes = static_cast<uint32_t>(ggml_graph_n_nodes(gf_mut));
++
++    uint32_t cur_layer = max_layers - 1u;
++    for (int i = 0; i < ggml_graph_n_nodes(gf_mut); ++i) {
++        const ggml_tensor * node = ggml_graph_node(gf_mut, i);
++        if (!node || ggml_is_view(node) || node->op == GGML_OP_NONE) {
++            continue;
++        }
++        const uint64_t nb = static_cast<uint64_t>(ggml_nbytes(node));
++        const char * nm = node->name;
++        const int32_t parsed = parse_layer(nm);
++        if (starts_with(nm, "result_norm") || starts_with(nm, "result_output")) {
++            cur_layer = max_layers - 1u;
++        } else if (parsed >= 0) {
++            cur_layer = static_cast<uint32_t>(parsed);
++        }
++        const uint32_t bucket = (parsed >= 0) ? static_cast<uint32_t>(parsed) : cur_layer;
++
++        if (starts_with(nm, "kq-") ||
++            (node->op == GGML_OP_MUL_MAT && node->src[0] && node->src[1] &&
++             starts_with(node->src[0]->name, "k") && starts_with(node->src[1]->name, "q"))) {
++            l_scores[bucket] += nb;
++            m.scores_graph_sum_bytes += nb;
++            m.max_n_kv = std::max<uint32_t>(m.max_n_kv, static_cast<uint32_t>(node->ne[0]));
++            m.max_ubatch = std::max<uint32_t>(m.max_ubatch, static_cast<uint32_t>(node->ne[1]));
++        } else if (starts_with(nm, "kq_soft_max-") || node->op == GGML_OP_SOFT_MAX) {
++            l_softmax[bucket] += nb;
++            m.softmax_graph_sum_bytes += nb;
++            if (starts_with(nm, "kq_soft_max-")) {
++                m.max_n_kv = std::max<uint32_t>(m.max_n_kv, static_cast<uint32_t>(node->ne[0]));
++                m.max_ubatch = std::max<uint32_t>(m.max_ubatch, static_cast<uint32_t>(node->ne[1]));
++            }
++        } else if (starts_with(nm, "kq_b-") || starts_with(nm, "kq_plus_kq_b-") ||
++                   (node->op == GGML_OP_GET_ROWS && node->src[1] &&
++                    starts_with(node->src[1]->name, "self_rel_pos"))) {
++            l_bias[bucket] += nb;
++            m.bias_kq_b_graph_sum_bytes += nb;
++        } else if (node->op == GGML_OP_CONT || node->op == GGML_OP_CPY || node->op == GGML_OP_DUP) {
++            l_cont[bucket] += nb;
++            m.contiguous_copies_graph_sum_bytes += nb;
++        } else {
++            l_other[bucket] += nb;
++            m.other_nodes_graph_sum_bytes += nb;
++        }
++        m.total_nonview_graph_sum_bytes += nb;
++    }
++
++    for (uint32_t il = 0; il < max_layers; ++il) {
++        m.scores_layer_peak_bytes            = std::max(m.scores_layer_peak_bytes, l_scores[il]);
++        m.softmax_layer_peak_bytes           = std::max(m.softmax_layer_peak_bytes, l_softmax[il]);
++        m.bias_kq_b_layer_peak_bytes         = std::max(m.bias_kq_b_layer_peak_bytes, l_bias[il]);
++        m.contiguous_copies_layer_peak_bytes = std::max(m.contiguous_copies_layer_peak_bytes, l_cont[il]);
++        m.other_nodes_peak_bytes             = std::max(m.other_nodes_peak_bytes, l_other[il]);
++    }
++
++    for (const auto & backend_ptr : backends) {
++        ggml_backend_t bk = backend_ptr.get();
++        ggml_backend_dev_t dev = bk ? ggml_backend_get_device(bk) : nullptr;
++        const size_t sz = ggml_backend_sched_get_buffer_size(sched.get(), bk);
++        if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            m.sched_cpu_bytes += sz;
++        } else {
++            m.sched_vk_bytes += sz;
++        }
++        if (ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr) {
++            if (auto * fn = (size_t (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(
++                    reg, "ggml_backend_vk_get_prealloc_bytes")) {
++                m.vk_prealloc_bytes += fn(bk);
++            }
++        }
++    }
++
++    if (is_reserve) {
++        inkling_reserved_graph = m;
++        return;
++    }
++
++    auto & pk = inkling_exec_graph_peak;
++    pk.valid = 1;
++    pk.scores_layer_peak_bytes            = std::max(pk.scores_layer_peak_bytes, m.scores_layer_peak_bytes);
++    pk.softmax_layer_peak_bytes           = std::max(pk.softmax_layer_peak_bytes, m.softmax_layer_peak_bytes);
++    pk.bias_kq_b_layer_peak_bytes         = std::max(pk.bias_kq_b_layer_peak_bytes, m.bias_kq_b_layer_peak_bytes);
++    pk.contiguous_copies_layer_peak_bytes = std::max(pk.contiguous_copies_layer_peak_bytes, m.contiguous_copies_layer_peak_bytes);
++    pk.other_nodes_peak_bytes             = std::max(pk.other_nodes_peak_bytes, m.other_nodes_peak_bytes);
++    pk.scores_graph_sum_bytes             = std::max(pk.scores_graph_sum_bytes, m.scores_graph_sum_bytes);
++    pk.softmax_graph_sum_bytes            = std::max(pk.softmax_graph_sum_bytes, m.softmax_graph_sum_bytes);
++    pk.bias_kq_b_graph_sum_bytes          = std::max(pk.bias_kq_b_graph_sum_bytes, m.bias_kq_b_graph_sum_bytes);
++    pk.contiguous_copies_graph_sum_bytes  = std::max(pk.contiguous_copies_graph_sum_bytes, m.contiguous_copies_graph_sum_bytes);
++    pk.other_nodes_graph_sum_bytes        = std::max(pk.other_nodes_graph_sum_bytes, m.other_nodes_graph_sum_bytes);
++    pk.total_nonview_graph_sum_bytes      = std::max(pk.total_nonview_graph_sum_bytes, m.total_nonview_graph_sum_bytes);
++    pk.sched_cpu_bytes                    = std::max(pk.sched_cpu_bytes, m.sched_cpu_bytes);
++    pk.sched_vk_bytes                     = std::max(pk.sched_vk_bytes, m.sched_vk_bytes);
++    pk.vk_prealloc_bytes                  = std::max(pk.vk_prealloc_bytes, m.vk_prealloc_bytes);
++    pk.n_nodes                            = std::max(pk.n_nodes, m.n_nodes);
++    pk.max_n_kv                           = std::max(pk.max_n_kv, m.max_n_kv);
++    pk.max_ubatch                         = std::max(pk.max_ubatch, m.max_ubatch);
++}
++
 +bool llama_context::inkling_get_stats(struct llama_inkling_ctx_stats_t * out) const {
 +    if (!out) {
 +        return false;
 +    }
 +    *out = {};
 +    out->vk_max_storage_buffer_range = UINT64_MAX;
++    out->reserved_graph = inkling_reserved_graph;
++    out->executed_graph_peak = inkling_exec_graph_peak;
 +
 +    for (const auto & [buft, size] : model.memory_breakdown()) {
 +        if (ggml_backend_buft_is_inkling_disk(buft)) {
@@ -231,6 +746,28 @@ index ea41283..526d45a 100644
 +        for (const auto & [buft, size] : memory->memory_breakdown()) {
 +            (void) buft;
 +            out->kv_memory_bytes += size;
++        }
++        if (const auto * hiswa = dynamic_cast<const llama_memory_hybrid_iswa *>(memory.get())) {
++            if (const auto * attn = hiswa->get_mem_attn()) {
++                if (const auto * swa = attn->get_swa()) {
++                    for (const auto & [buft, size] : swa->memory_breakdown()) {
++                        (void) buft;
++                        out->kv_swa_bytes += size;
++                    }
++                }
++                if (const auto * base = attn->get_base()) {
++                    for (const auto & [buft, size] : base->memory_breakdown()) {
++                        (void) buft;
++                        out->kv_full_bytes += size;
++                    }
++                }
++            }
++            if (const auto * recr = hiswa->get_mem_recr()) {
++                for (const auto & [buft, size] : recr->memory_breakdown()) {
++                    (void) buft;
++                    out->conv_state_bytes += size;
++                }
++            }
 +        }
 +    }
 +    if (moe_cache) {
@@ -311,10 +848,18 @@ index ea41283..526d45a 100644
  // training
  //
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 3e3921c..ceede3d 100644
+index 3e3921c..4108505 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -212,6 +212,7 @@ struct llama_context {
+@@ -5,6 +5,7 @@
+ #include "llama-cparams.h"
+ #include "llama-graph.h"
+ #include "llama-adapter.h"
++#include "llama-inkling-disk.h"
+ #include "llama-impl.h"
+ #include "llama-memory.h"
+ #include "llama-moe-cache.h"
+@@ -212,6 +213,7 @@ struct llama_context {
      void perf_reset();
  
      llama_memory_breakdown memory_breakdown() const;
@@ -322,6 +867,16 @@ index 3e3921c..ceede3d 100644
  
      //
      // training
+@@ -510,4 +512,9 @@ private:
+     mutable int32_t n_eval   = 0; // number of eval calls
+ 
+     mutable int32_t n_reused = 0; // number of times the previous graph was reused
++
++    llama_inkling_graph_mem_t inkling_reserved_graph{};
++    llama_inkling_graph_mem_t inkling_exec_graph_peak{};
++
++    void inkling_record_graph_peak(const ggml_cgraph * gf, bool is_reserve);
+ };
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
 index 269b920..e86db0f 100644
 --- a/src/llama-graph.cpp
@@ -733,10 +1288,10 @@ index 0000000..e76ee3c
 +}  // extern "C"
 diff --git a/src/llama-inkling-disk.h b/src/llama-inkling-disk.h
 new file mode 100644
-index 0000000..e1a8f92
+index 0000000..1b77ad9
 --- /dev/null
 +++ b/src/llama-inkling-disk.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,152 @@
 +#pragma once
 +
 +#include "ggml.h"
@@ -751,11 +1306,35 @@ index 0000000..e1a8f92
 +
 +struct llama_context;
 +
++struct llama_inkling_graph_mem_t {
++  uint64_t scores_layer_peak_bytes;
++  uint64_t softmax_layer_peak_bytes;
++  uint64_t bias_kq_b_layer_peak_bytes;
++  uint64_t contiguous_copies_layer_peak_bytes;
++  uint64_t other_nodes_peak_bytes;
++  uint64_t scores_graph_sum_bytes;
++  uint64_t softmax_graph_sum_bytes;
++  uint64_t bias_kq_b_graph_sum_bytes;
++  uint64_t contiguous_copies_graph_sum_bytes;
++  uint64_t other_nodes_graph_sum_bytes;
++  uint64_t total_nonview_graph_sum_bytes;
++  uint64_t sched_cpu_bytes;
++  uint64_t sched_vk_bytes;
++  uint64_t vk_prealloc_bytes;
++  uint32_t n_nodes;
++  uint32_t max_n_kv;
++  uint32_t max_ubatch;
++  uint32_t valid;
++};
++
 +struct llama_inkling_ctx_stats_t {
 +  uint64_t model_ram_bytes;
 +  uint64_t model_vulkan_bytes;
 +  uint64_t model_disk_declared_bytes;
 +  uint64_t kv_memory_bytes;
++  uint64_t kv_swa_bytes;
++  uint64_t kv_full_bytes;
++  uint64_t conv_state_bytes;
 +  uint64_t moe_cache_bytes;
 +  uint64_t moe_cache_groups;
 +  uint64_t moe_cache_max_bank_bytes;
@@ -769,6 +1348,8 @@ index 0000000..e1a8f92
 +  uint32_t n_mul_mat_id_vk;
 +  uint32_t n_mul_mat_id_cpu;
 +  uint32_t padding1;
++  struct llama_inkling_graph_mem_t reserved_graph;
++  struct llama_inkling_graph_mem_t executed_graph_peak;
 +};
 +
 +// Opaque disk-backed streaming weight buffer type ("INKLING_DISK_MOE").

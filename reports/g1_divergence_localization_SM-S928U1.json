@@ -1,0 +1,525 @@
+{
+  "device": "Samsung Galaxy S24 Ultra (SM-S928U1, Adreno 750, uma=1, fp16=1, bf16=0, warp=64, shmem=32768, int_dot=0)",
+  "pack_sha256": "e441f96f3371d5efcf7797c4a2fd23cabbb054180faeb993df8d2b6d8a32c394",
+  "adreno_750_shader_bugs_found_and_fixed": {
+    "root_causes": [
+      {
+        "id": "adreno_opbitcast_unpack8_pack32",
+        "summary": "Qualcomm Adreno 750 proprietary SPIR-V compiler miscompiled unpack8() (OpBitcast %v4uchar) and pack32() bit-unpacking in IQ2_XXS, IQ3_XXS, and Q6_K Vulkan kernels.",
+        "files_modified": [
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq2_xxs.comp",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/dequant_iq3_xxs.comp",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/dequant_funcs.glsl",
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl"
+        ],
+        "fix": "Replaced unpack8/pack32 with explicit uvec4 shift/mask bit extraction."
+      },
+      {
+        "id": "adreno_conv2d_use_collectives_warp64",
+        "summary": "Adreno 750 warp-64 subgroupShuffle under conv2d use_collectives=1 produced ERR=inf and large numeric errors on CONV_2D (affecting ViT patch_embd).",
+        "files_modified": [
+          "third_party/llama.cpp/ggml/src/ggml-vulkan/ggml-vulkan.cpp"
+        ],
+        "fix": "Set use_collectives=false when device->vendor_id == VK_VENDOR_ID_QUALCOMM (line 4303)."
+      }
+    ],
+    "test_backend_ops_before_fix": {
+      "section1_mul_mat_and_id_quantized": "348/554 passed (Backend Vulkan0: FAIL)",
+      "section3_get_rows": "51/67 passed (Backend Vulkan0: FAIL)",
+      "section4_conv2d_and_core_ops": "1693/2999 passed (Backend Vulkan0: FAIL)",
+      "per_op_failures_from_before_log": {
+        "MUL_MAT:iq2_xxs": 78,
+        "MUL_MAT:iq3_xxs": 49,
+        "MUL_MAT_ID:iq2_xxs": 75,
+        "MUL_MAT_ID:iq3_xxs": 4,
+        "GET_ROWS:iq2_xxs": 8,
+        "GET_ROWS:iq3_xxs": 8,
+        "CONV_2D:f32": 651,
+        "CONV_2D:f16": 655
+      },
+      "note_q6_K": "q6_K skipped in the captured before log; after adding scalar shift extraction in mul_mat_vec_q6_k.comp and mul_mm_funcs.glsl, q6_K was enabled and passed in the post-fix suite."
+    },
+    "test_backend_ops_after_fix": {
+      "section1_mul_mat_and_id_iq2_iq3_q6k_iq1s_iq4nl_q80": "622/622 passed (Backend Vulkan0: OK, 2/2 backends passed)",
+      "section2_get_rows_iq2_iq3_q6k_iq1s_iq4nl_q80": "48/48 passed (Backend Vulkan0: OK, 2/2 backends passed)",
+      "section3_conv2d_subset": "291/291 passed (Backend Vulkan0: OK, 2/2 backends passed)",
+      "section4_conv2d_full": "1966/1966 passed (Backend Vulkan0: OK, 2/2 backends passed)"
+    }
+  },
+  "single_token_The_trace_localization": {
+    "prompt": "The",
+    "n_nodes_graph": 7380,
+    "compared_named_nodes": 1789,
+    "desktop_cpu_vs_galaxy_cpu": {
+      "first_divergent_matmul_above_1e4": "node_611 (Layer 3 blk.3.attn_k.weight q8_0x f32) -> Qcur-3",
+      "first_divergent_named_node": {
+        "ref_idx": 357,
+        "cand_idx": 357,
+        "name": "Qcur-3",
+        "op": "MUL",
+        "src0_name": "node_628",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 3072,
+        "ref_backend": "CPU",
+        "cand_backend": "CPU",
+        "ref_l2": 53.6168993,
+        "cand_l2": 53.61665,
+        "head_max_abs_diff": 0.0002021999999999302,
+        "rel_diff": 0.00013724128107751683,
+        "ref_first8": [
+          -1.1819761,
+          0.098136127,
+          0.059106067,
+          0.040453099,
+          0.27381474,
+          0.28493071,
+          -0.30692855,
+          -1.6990435
+        ],
+        "cand_first8": [
+          -1.1817739,
+          0.098133072,
+          0.059222866,
+          0.040443722,
+          0.27394524,
+          0.28504372,
+          -0.30696329,
+          -1.6990366
+        ]
+      },
+      "first_divergent_layer_out": {
+        "ref_idx": 446,
+        "cand_idx": 446,
+        "name": "l_out-3",
+        "op": "ADD",
+        "src0_name": "ffn_inp-3",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 2304,
+        "ref_backend": "CPU",
+        "cand_backend": "CPU",
+        "ref_l2": 213.360227,
+        "cand_l2": 213.363597,
+        "head_max_abs_diff": 0.006976100000000152,
+        "rel_diff": 0.001530421766779517,
+        "ref_first8": [
+          -0.99320602,
+          -0.75594509,
+          2.7833381,
+          -1.8946939,
+          -0.55674869,
+          5.0613079,
+          -1.9453681,
+          3.5855792
+        ],
+        "cand_first8": [
+          -0.98797178,
+          -0.75998133,
+          2.7810965,
+          -1.8975966,
+          -0.55338663,
+          5.068284,
+          -1.9417913,
+          3.5856197
+        ]
+      },
+      "final_result_output": {
+        "ref_idx": 7379,
+        "cand_idx": 7379,
+        "name": "result_output",
+        "op": "CONT",
+        "src0_name": " (view)",
+        "src0_type": "f32",
+        "src1_type": "none",
+        "n_elem": 200058,
+        "ref_backend": "CPU",
+        "cand_backend": "CPU",
+        "ref_l2": 3925.6252,
+        "cand_l2": 3923.91584,
+        "head_max_abs_diff": 0.06773299999999871,
+        "rel_diff": 0.0024318148170945097,
+        "ref_first8": [
+          15.922047,
+          16.647856,
+          16.355341,
+          14.542949,
+          15.266535,
+          13.574553,
+          15.340155,
+          17.137455
+        ],
+        "cand_first8": [
+          15.869767,
+          16.661543,
+          16.319805,
+          14.524455,
+          15.198802,
+          13.55607,
+          15.323028,
+          17.094803
+        ]
+      },
+      "top_logit_token_220": {
+        "desktop_cpu": 27.138,
+        "galaxy_cpu": 27.1227
+      }
+    },
+    "galaxy_cpu_vs_galaxy_vulkan_before_fix": {
+      "first_divergent_named_node": {
+        "ref_idx": 19,
+        "cand_idx": 29,
+        "name": "Qcur-0",
+        "op": "MUL",
+        "src0_name": "node_32",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 3072,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 37.7531267,
+        "cand_l2": 37.7611409,
+        "head_max_abs_diff": 0.007276769999999995,
+        "rel_diff": 0.006415817846396696,
+        "ref_first8": [
+          0.42593521,
+          -0.48124194,
+          -0.057374958,
+          0.20061949,
+          0.044947535,
+          -0.2442092,
+          1.4217535,
+          -0.18077514
+        ],
+        "cand_first8": [
+          0.42521313,
+          -0.48156956,
+          -0.054141127,
+          0.19602606,
+          0.037670765,
+          -0.24089143,
+          1.4187537,
+          -0.17991602
+        ]
+      },
+      "first_divergent_layer_out": {
+        "ref_idx": 107,
+        "cand_idx": 108,
+        "name": "l_out-0",
+        "op": "ADD",
+        "src0_name": "ffn_inp-0",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 2304,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 27.9590996,
+        "cand_l2": 27.975741,
+        "head_max_abs_diff": 0.004504589999999975,
+        "rel_diff": 0.01242229969020941,
+        "ref_first8": [
+          0.14972845,
+          -0.018302884,
+          -0.11174206,
+          0.0040104352,
+          -0.13051896,
+          0.33464843,
+          -0.38232365,
+          -0.041496269
+        ],
+        "cand_first8": [
+          0.15423304,
+          -0.020164639,
+          -0.11021798,
+          0.0023347214,
+          -0.13227537,
+          0.33270413,
+          -0.38238487,
+          -0.037972726
+        ]
+      },
+      "final_result_output": {
+        "ref_idx": 7379,
+        "cand_idx": 7379,
+        "name": "result_output",
+        "op": "CONT",
+        "src0_name": " (view)",
+        "src0_type": "f32",
+        "src1_type": "none",
+        "n_elem": 200058,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan_Host",
+        "ref_l2": 3923.91584,
+        "cand_l2": 3831.05937,
+        "head_max_abs_diff": 0.8758129999999991,
+        "rel_diff": 0.030175589769529505,
+        "ref_first8": [
+          15.869767,
+          16.661543,
+          16.319805,
+          14.524455,
+          15.198802,
+          13.55607,
+          15.323028,
+          17.094803
+        ],
+        "cand_first8": [
+          15.928596,
+          16.460358,
+          15.443992,
+          14.486629,
+          15.3631,
+          14.070279,
+          16.113037,
+          17.310093
+        ]
+      },
+      "ffn_moe_gate_up_6_l2": 49.5644665,
+      "l_out_6_l2": 30.8494125,
+      "l_out_47_l2": 209.725486,
+      "top_logit_token_220": 26.7848
+    },
+    "galaxy_cpu_vs_galaxy_vulkan_after_fix": {
+      "exact_pre_matmul_match_through": "node_14 (MUL after norm-0): max_abs_f8 = 6e-8 vs CPU",
+      "first_divergent_op": "node_15 (Layer 0 MUL_MAT, src0=blk.0.attn_k.weight type=q8_0, src1=f32): max_abs_f8=0.0090145, cpu_l2=38.2862551 vs vk_l2=38.291608",
+      "root_cause_of_residual_cpu_vs_vulkan_drift": "On CPU (ggml-cpu.c:234-266), q8_0 weight MUL_MAT quantizes f32 activations to GGML_TYPE_Q8_0 via quantize_row_q8_0 and accumulates integer dot products (ggml_vec_dot_q8_0_q8_0). On Adreno 750 Vulkan (int_dot=0), q8_0 weights are multiplied against unquantized floating-point activations (f32/f16) with GPU reduction order. This ~1e-3..1e-2 per-op arithmetic difference accumulates across 48 logical loop/layer blocks to ~1e-2 relative L2 diff and ~0.12-0.35 RMSE across full-vocab logits.",
+      "first_divergent_named_node": {
+        "ref_idx": 19,
+        "cand_idx": 29,
+        "name": "Qcur-0",
+        "op": "MUL",
+        "src0_name": "node_32",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 3072,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 37.7531267,
+        "cand_l2": 37.7611409,
+        "head_max_abs_diff": 0.007276769999999995,
+        "rel_diff": 0.006415817846396696,
+        "ref_first8": [
+          0.42593521,
+          -0.48124194,
+          -0.057374958,
+          0.20061949,
+          0.044947535,
+          -0.2442092,
+          1.4217535,
+          -0.18077514
+        ],
+        "cand_first8": [
+          0.42521313,
+          -0.48156956,
+          -0.054141127,
+          0.19602606,
+          0.037670765,
+          -0.24089143,
+          1.4187537,
+          -0.17991602
+        ]
+      },
+      "first_divergent_layer_out": {
+        "ref_idx": 107,
+        "cand_idx": 108,
+        "name": "l_out-0",
+        "op": "ADD",
+        "src0_name": "ffn_inp-0",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 2304,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 27.9590996,
+        "cand_l2": 27.975741,
+        "head_max_abs_diff": 0.004504589999999975,
+        "rel_diff": 0.01242229969020941,
+        "ref_first8": [
+          0.14972845,
+          -0.018302884,
+          -0.11174206,
+          0.0040104352,
+          -0.13051896,
+          0.33464843,
+          -0.38232365,
+          -0.041496269
+        ],
+        "cand_first8": [
+          0.15423304,
+          -0.020164639,
+          -0.11021798,
+          0.0023347214,
+          -0.13227537,
+          0.33270413,
+          -0.38238487,
+          -0.037972726
+        ]
+      },
+      "final_result_output": {
+        "ref_idx": 7379,
+        "cand_idx": 7379,
+        "name": "result_output",
+        "op": "CONT",
+        "src0_name": " (view)",
+        "src0_type": "f32",
+        "src1_type": "none",
+        "n_elem": 200058,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan_Host",
+        "ref_l2": 3923.91584,
+        "cand_l2": 3923.88425,
+        "head_max_abs_diff": 0.29365499999999933,
+        "rel_diff": 0.011758734247039722,
+        "ref_first8": [
+          15.869767,
+          16.661543,
+          16.319805,
+          14.524455,
+          15.198802,
+          13.55607,
+          15.323028,
+          17.094803
+        ],
+        "cand_first8": [
+          16.049189,
+          16.671467,
+          16.060522,
+          14.454996,
+          15.333616,
+          13.849725,
+          15.523921,
+          17.237326
+        ]
+      },
+      "ffn_moe_gate_up_6_l2_cpu_vs_vk_fixed": [
+        51.4995753,
+        51.4841868
+      ],
+      "l_out_6_l2_cpu_vs_vk_fixed": [
+        36.2919497,
+        36.2595317
+      ],
+      "l_out_47_l2_cpu_vs_vk_fixed": [
+        274.937055,
+        275.246346
+      ],
+      "top_logit_token_220_cpu_vs_vk_fixed": [
+        27.1227,
+        27.1232
+      ]
+    },
+    "desktop_cpu_vs_galaxy_vulkan_after_fix": {
+      "first_divergent_named_node": {
+        "ref_idx": 19,
+        "cand_idx": 29,
+        "name": "Qcur-0",
+        "op": "MUL",
+        "src0_name": "node_32",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 3072,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 37.7531267,
+        "cand_l2": 37.7611409,
+        "head_max_abs_diff": 0.0072768630000000015,
+        "rel_diff": 0.0064158268133591686,
+        "ref_first8": [
+          0.42593524,
+          -0.48124194,
+          -0.057374977,
+          0.2006194,
+          0.044947628,
+          -0.24420914,
+          1.4217535,
+          -0.18077514
+        ],
+        "cand_first8": [
+          0.42521313,
+          -0.48156956,
+          -0.054141127,
+          0.19602606,
+          0.037670765,
+          -0.24089143,
+          1.4187537,
+          -0.17991602
+        ]
+      },
+      "first_divergent_layer_out": {
+        "ref_idx": 107,
+        "cand_idx": 108,
+        "name": "l_out-0",
+        "op": "ADD",
+        "src0_name": "ffn_inp-0",
+        "src0_type": "f32",
+        "src1_type": "f32",
+        "n_elem": 2304,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan0",
+        "ref_l2": 27.9591001,
+        "cand_l2": 27.975741,
+        "head_max_abs_diff": 0.004504619999999987,
+        "rel_diff": 0.012422349977034987,
+        "ref_first8": [
+          0.14972842,
+          -0.018302882,
+          -0.11174208,
+          0.0040104315,
+          -0.13051894,
+          0.3346484,
+          -0.38232365,
+          -0.041496284
+        ],
+        "cand_first8": [
+          0.15423304,
+          -0.020164639,
+          -0.11021798,
+          0.0023347214,
+          -0.13227537,
+          0.33270413,
+          -0.38238487,
+          -0.037972726
+        ]
+      },
+      "final_result_output": {
+        "ref_idx": 7379,
+        "cand_idx": 7379,
+        "name": "result_output",
+        "op": "CONT",
+        "src0_name": " (view)",
+        "src0_type": "f32",
+        "src1_type": "none",
+        "n_elem": 200058,
+        "ref_backend": "CPU",
+        "cand_backend": "Vulkan_Host",
+        "ref_l2": 3925.6252,
+        "cand_l2": 3923.88425,
+        "head_max_abs_diff": 0.2948190000000004,
+        "rel_diff": 0.010968898309715808,
+        "ref_first8": [
+          15.922047,
+          16.647856,
+          16.355341,
+          14.542949,
+          15.266535,
+          13.574553,
+          15.340155,
+          17.137455
+        ],
+        "cand_first8": [
+          16.049189,
+          16.671467,
+          16.060522,
+          14.454996,
+          15.333616,
+          13.849725,
+          15.523921,
+          17.237326
+        ]
+      }
+    }
+  }
+}
