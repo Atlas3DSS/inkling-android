@@ -57,6 +57,15 @@ android {
     }
 
     buildTypes {
+        debug {
+            externalNativeBuild {
+                cmake {
+                    // Build native inference JNI with -O3 even in debug APKs so live on-device
+                    // speed and SHA-256 verification match release throughput (avoids 6x -O0 penalty).
+                    arguments += listOf("-DCMAKE_BUILD_TYPE=Release")
+                }
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

@@ -14,16 +14,20 @@ import com.atlas3d.inkling.mobile.data.ModelManifestSpec
 import com.atlas3d.inkling.mobile.data.ModelSpec
 import com.atlas3d.inkling.mobile.data.PinnedFileSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
+import com.atlas3d.inkling.mobile.data.FsVerityFileProbe
+import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.MiniJson
+import com.atlas3d.inkling.mobile.runtime.ModelLoadProgressCallback
 import com.atlas3d.inkling.mobile.runtime.NativeInferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
 import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
@@ -562,6 +566,15 @@ class AppCoreUnitTest {
                 check(resume.await(5, TimeUnit.SECONDS))
                 return 21L
             }
+            override fun createSessionWithOptions(
+                modelDir: String,
+                maxCtx: Int,
+                expertCacheMb: Int,
+                kvLastFull: Boolean,
+                kvFormat: Int,
+                verifiedPackageSha256Hex: String,
+                progressCallback: ModelLoadProgressCallback?,
+            ): Long = createSession(modelDir, maxCtx, expertCacheMb, kvLastFull, kvFormat)
             override fun destroySession(handle: Long) { releases.add(handle) }
         }
         val coordinator = ChatRuntimeCoordinator(runtime)
@@ -719,12 +732,28 @@ class AppCoreUnitTest {
         val dir = Files.createTempDirectory("atlas_warm_relaunch_test").toFile()
         var createCount = 0
         var destroyCount = 0
+        val progressSeen = mutableListOf<Triple<String, Long, Long>>()
         val fakeRuntime = object : InferenceRuntime by NativeInferenceRuntime {
             override val isNativeLoaded = true
             override fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int): Long {
                 createCount += 1
                 return 77L
             }
+            override fun createSessionWithOptions(
+                modelDir: String,
+                maxCtx: Int,
+                expertCacheMb: Int,
+                kvLastFull: Boolean,
+                kvFormat: Int,
+                verifiedPackageSha256Hex: String,
+                progressCallback: ModelLoadProgressCallback?,
+            ): Long {
+                createCount += 1
+                progressCallback?.onProgress("verifying_weights", 3_400_000_000L, 9_600_000_000L)
+                progressCallback?.onProgress("init_vulkan", 1L, 1L)
+                return 77L
+            }
+            override fun getSessionPackageSha256(handle: Long): String = "a".repeat(64)
             override fun destroySession(handle: Long) {
                 destroyCount += 1
             }
@@ -737,13 +766,19 @@ class AppCoreUnitTest {
                 temperature: Float,
                 kvCkptPath: String,
                 callback: TokenStreamCallback,
-            ): String = """{"prompt_tokens":10,"reused_kv_tokens":0,"generated_tokens":4,"prefill_ms":25.0,"decode_ms":100.0,"decode_tok_s":40.0,"kv_cursor_pos":14,"kv_last_full":true,"kv_format":"fp8","backend":"vulkan","device":"Adreno 750","expert_cache_hits":900,"expert_cache_misses":60,"expert_disk_read_bytes":72000000,"stage_embed_ms":1.1,"stage_dense_ms":12.3,"stage_attn_ms":4.5,"stage_moe_fetch_ms":8.2,"stage_moe_upload_ms":3.4,"stage_moe_gpu_ms":55.6,"stage_unembed_ms":11.7,"stage_misc_ms":3.2,"finish_reason":"stop","checkpoint_saved":true,"error":""}"""
+            ): String = """{"prompt_tokens":10,"reused_kv_tokens":0,"generated_tokens":4,"prefill_ms":25.0,"decode_ms":100.0,"decode_tok_s":40.0,"kv_cursor_pos":14,"kv_last_full":true,"kv_format":"fp8","backend":"vulkan","device":"Adreno 750","expert_cache_hits":900,"expert_cache_misses":60,"expert_disk_read_bytes":72000000,"stage_embed_ms":1.1,"stage_dense_ms":12.3,"stage_attn_ms":4.5,"stage_moe_fetch_ms":8.2,"stage_moe_upload_ms":3.4,"stage_moe_gpu_ms":55.6,"stage_unembed_ms":11.7,"stage_misc_ms":3.2,"decode_stage_embed_ms":0.4,"decode_stage_dense_ms":6.1,"decode_stage_attn_ms":2.2,"decode_stage_moe_fetch_ms":1.5,"decode_stage_moe_upload_ms":1.1,"decode_stage_moe_gpu_ms":22.0,"decode_stage_unembed_ms":5.0,"decode_stage_misc_ms":1.2,"decode_expert_cache_hits":300,"decode_expert_cache_misses":12,"decode_expert_disk_read_bytes":14400000,"finish_reason":"stop","checkpoint_saved":true,"error":""}"""
         }
 
         try {
             RuntimeSessionStore.installForTest(ChatRuntimeCoordinator(fakeRuntime))
             val c1 = RuntimeSessionStore.getOrCreate()
-            assertTrue(c1.openSession(dir, expertCacheMb = 3072).ok)
+            val open1 = c1.openSession(dir, expertCacheMb = 3072) { stage, done, total ->
+                progressSeen += Triple(stage, done, total)
+            }
+            assertTrue(open1.ok)
+            assertEquals("a".repeat(64), open1.packageSha256Hex)
+            assertEquals(2, progressSeen.size)
+            assertEquals("verifying_weights", progressSeen[0].first)
             assertEquals(1, createCount)
 
             // Simulate Back press -> cancelGeneration only, session remains resident in process store
@@ -761,12 +796,75 @@ class AppCoreUnitTest {
             assertEquals(72_000_000L, gen.expertDiskReadBytes)
             assertEquals(55.6, gen.stageMoeGpuMs, 1e-6)
             assertEquals(11.7, gen.stageUnembedMs, 1e-6)
+            assertEquals(22.0, gen.decodeStageMoeGpuMs, 1e-6)
+            assertEquals(300L, gen.decodeExpertCacheHits)
+            assertEquals(12L, gen.decodeExpertCacheMisses)
+            assertEquals(14_400_000L, gen.decodeExpertDiskReadBytes)
 
             RuntimeSessionStore.clearForShutdown()
             assertEquals(1, destroyCount)
         } finally {
             RuntimeSessionStore.clearForShutdown()
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun verifiedPackageReceiptRequiresKernelFsVerityImmutabilityAndInvalidatesOnChange() {
+        val root = Files.createTempDirectory("atlas_fsverity_receipt_test").toFile()
+        try {
+            val privateRoot = File(root, "app_files").apply { mkdirs() }
+            val modelDir = File(privateRoot, "models/inkling").apply { mkdirs() }
+            val externalDir = File(root, "external_models/inkling").apply { mkdirs() }
+            val receiptFile = File(privateRoot, "verified_package_receipt_v2.json")
+
+            val probes = mutableMapOf<String, FsVerityFileProbe>()
+            VerifiedPackageReceiptStore.PINNED_FILES.forEachIndexed { idx, name ->
+                File(modelDir, name).writeText("payload-$idx")
+                File(externalDir, name).writeText("payload-$idx")
+                val hex = "%064x".format(idx + 1)
+                probes[name] = FsVerityFileProbe(
+                    supported = true,
+                    verified = true,
+                    immutable = true,
+                    dev = 42L,
+                    ino = 1000L + idx,
+                    size = 100L + idx,
+                    fsVeritySha256Hex = hex,
+                )
+            }
+
+            val store = VerifiedPackageReceiptStore(
+                receiptFile = receiptFile,
+                measureFsVerity = { f -> probes[f.name] ?: FsVerityFileProbe(error = "missing") },
+                enableAndMeasureFsVerity = { f -> probes[f.name] ?: FsVerityFileProbe(error = "missing") },
+            )
+            val pkgSha = "b".repeat(64)
+
+            // Refuses external storage outside app-private root
+            assertFalse(store.sealAndWriteReceipt(externalDir, privateRoot, 1L, 5000L, pkgSha).sealed)
+
+            // Seals cleanly when all 7 files have kernel fs-verity + immutability
+            assertTrue(store.sealAndWriteReceipt(modelDir, privateRoot, 1L, 5000L, pkgSha).sealed)
+            assertEquals(pkgSha, store.readVerifiedPackageSha256(modelDir, privateRoot, 1L, 5000L))
+
+            // App update/restore invalidates receipt
+            assertNull(store.readVerifiedPackageSha256(modelDir, privateRoot, 1L, 5001L))
+            assertFalse(receiptFile.exists())
+
+            // Re-seal, then simulate file replacement (inode change) -> invalidates and falls back to null
+            assertTrue(store.sealAndWriteReceipt(modelDir, privateRoot, 1L, 5000L, pkgSha).sealed)
+            val orig = probes["model-00001-of-00002.safetensors"]!!
+            probes["model-00001-of-00002.safetensors"] = orig.copy(ino = orig.ino + 99L)
+            assertNull(store.readVerifiedPackageSha256(modelDir, privateRoot, 1L, 5000L))
+
+            // Simulate non-immutable or unsupported fs-verity -> refuses to seal and returns null
+            probes["model-00001-of-00002.safetensors"] = orig.copy(immutable = false)
+            assertFalse(store.sealAndWriteReceipt(modelDir, privateRoot, 1L, 5000L, pkgSha).sealed)
+            probes["model-00001-of-00002.safetensors"] = orig.copy(supported = false, verified = false, immutable = false)
+            assertFalse(store.sealAndWriteReceipt(modelDir, privateRoot, 1L, 5000L, pkgSha).sealed)
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

@@ -8,6 +8,7 @@ data class NativeSessionOpenResult(
     val ok: Boolean,
     val handle: Long = 0L,
     val modelDir: File? = null,
+    val packageSha256Hex: String = "",
     val error: String = "",
 )
 
@@ -34,6 +35,17 @@ data class NativeGenerateResult(
     val stageMoeGpuMs: Double = 0.0,
     val stageUnembedMs: Double = 0.0,
     val stageMiscMs: Double = 0.0,
+    val decodeStageEmbedMs: Double = 0.0,
+    val decodeStageDenseMs: Double = 0.0,
+    val decodeStageAttnMs: Double = 0.0,
+    val decodeStageMoeFetchMs: Double = 0.0,
+    val decodeStageMoeUploadMs: Double = 0.0,
+    val decodeStageMoeGpuMs: Double = 0.0,
+    val decodeStageUnembedMs: Double = 0.0,
+    val decodeStageMiscMs: Double = 0.0,
+    val decodeExpertCacheHits: Long = 0L,
+    val decodeExpertCacheMisses: Long = 0L,
+    val decodeExpertDiskReadBytes: Long = 0L,
     val finishReason: String = "",
     val checkpointSaved: Boolean = false,
     val error: String = "",
@@ -102,6 +114,16 @@ object RuntimeSessionStore {
 interface InferenceRuntime {
     val isNativeLoaded: Boolean
     fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int): Long
+    fun createSessionWithOptions(
+        modelDir: String,
+        maxCtx: Int,
+        expertCacheMb: Int,
+        kvLastFull: Boolean,
+        kvFormat: Int,
+        verifiedPackageSha256Hex: String,
+        progressCallback: ModelLoadProgressCallback?,
+    ): Long = createSession(modelDir, maxCtx, expertCacheMb, kvLastFull, kvFormat)
+    fun getSessionPackageSha256(handle: Long): String = ""
     fun destroySession(handle: Long)
     fun cancelGeneration(handle: Long)
     fun resetConversation(handle: Long)
@@ -127,6 +149,26 @@ object NativeInferenceRuntime : InferenceRuntime {
         kvLastFull: Boolean,
         kvFormat: Int,
     ): Long = InklingNativeBridge.createSession(modelDir, maxCtx, expertCacheMb, kvLastFull, kvFormat)
+
+    override fun createSessionWithOptions(
+        modelDir: String,
+        maxCtx: Int,
+        expertCacheMb: Int,
+        kvLastFull: Boolean,
+        kvFormat: Int,
+        verifiedPackageSha256Hex: String,
+        progressCallback: ModelLoadProgressCallback?,
+    ): Long = InklingNativeBridge.createSessionWithOptions(
+        modelDir = modelDir,
+        maxCtx = maxCtx,
+        expertCacheMb = expertCacheMb,
+        kvLastFull = kvLastFull,
+        kvFormat = kvFormat,
+        verifiedPackageSha256Hex = verifiedPackageSha256Hex,
+        progressCallback = progressCallback,
+    )
+
+    override fun getSessionPackageSha256(handle: Long): String = InklingNativeBridge.getSessionPackageSha256(handle)
 
     override fun destroySession(handle: Long) = InklingNativeBridge.destroySession(handle)
 
@@ -183,6 +225,8 @@ class ChatRuntimeCoordinator(
         expertCacheMb: Int = 512,
         kvLastFull: Boolean = true,
         kvFormat: Int = 1,
+        verifiedPackageSha256Hex: String = "",
+        onLoadProgress: ((stage: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): NativeSessionOpenResult {
         if (shuttingDown) return NativeSessionOpenResult(ok = false, error = "Session coordinator closed")
         if (!runtime.isNativeLoaded) {
@@ -190,10 +234,26 @@ class ChatRuntimeCoordinator(
         }
         val current = loadedModelDir
         if (activeHandle != 0L && current?.absolutePath == modelDir.absolutePath) {
-            return NativeSessionOpenResult(ok = true, handle = activeHandle, modelDir = current)
+            return NativeSessionOpenResult(
+                ok = true,
+                handle = activeHandle,
+                modelDir = current,
+                packageSha256Hex = runtime.getSessionPackageSha256(activeHandle),
+            )
         }
         closeSession()
-        val handle = runtime.createSession(modelDir.absolutePath, maxCtx, expertCacheMb, kvLastFull, kvFormat)
+        val cb = onLoadProgress?.let { fn ->
+            ModelLoadProgressCallback { stage, doneBytes, totalBytes -> fn(stage, doneBytes, totalBytes) }
+        }
+        val handle = runtime.createSessionWithOptions(
+            modelDir = modelDir.absolutePath,
+            maxCtx = maxCtx,
+            expertCacheMb = expertCacheMb,
+            kvLastFull = kvLastFull,
+            kvFormat = kvFormat,
+            verifiedPackageSha256Hex = verifiedPackageSha256Hex,
+            progressCallback = cb,
+        )
         if (handle == 0L) {
             val err = runtime.getLastError().ifBlank { "nativeCreateSession returned 0" }
             return NativeSessionOpenResult(ok = false, error = err)
@@ -204,7 +264,8 @@ class ChatRuntimeCoordinator(
         }
         activeHandle = handle
         loadedModelDir = modelDir
-        return NativeSessionOpenResult(ok = true, handle = handle, modelDir = modelDir)
+        val pkgSha = runtime.getSessionPackageSha256(handle)
+        return NativeSessionOpenResult(ok = true, handle = handle, modelDir = modelDir, packageSha256Hex = pkgSha)
     }
 
     @Synchronized
@@ -303,6 +364,17 @@ class ChatRuntimeCoordinator(
             stageMoeGpuMs = (obj["stage_moe_gpu_ms"] as? Number)?.toDouble() ?: 0.0,
             stageUnembedMs = (obj["stage_unembed_ms"] as? Number)?.toDouble() ?: 0.0,
             stageMiscMs = (obj["stage_misc_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageEmbedMs = (obj["decode_stage_embed_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageDenseMs = (obj["decode_stage_dense_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageAttnMs = (obj["decode_stage_attn_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageMoeFetchMs = (obj["decode_stage_moe_fetch_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageMoeUploadMs = (obj["decode_stage_moe_upload_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageMoeGpuMs = (obj["decode_stage_moe_gpu_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageUnembedMs = (obj["decode_stage_unembed_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeStageMiscMs = (obj["decode_stage_misc_ms"] as? Number)?.toDouble() ?: 0.0,
+            decodeExpertCacheHits = (obj["decode_expert_cache_hits"] as? Number)?.toLong() ?: 0L,
+            decodeExpertCacheMisses = (obj["decode_expert_cache_misses"] as? Number)?.toLong() ?: 0L,
+            decodeExpertDiskReadBytes = (obj["decode_expert_disk_read_bytes"] as? Number)?.toLong() ?: 0L,
             finishReason = (obj["finish_reason"] as? String).orEmpty(),
             checkpointSaved = obj["checkpoint_saved"] as? Boolean ?: false,
             error = (obj["error"] as? String).orEmpty(),

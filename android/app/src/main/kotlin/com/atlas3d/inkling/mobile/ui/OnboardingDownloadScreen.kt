@@ -47,6 +47,8 @@ fun OnboardingDownloadScreen(
     availability: ModelAvailability,
     downloadUrl: String,
     isModelLoading: Boolean = false,
+    loadStageLabel: String = "",
+    loadProgressFraction: Float = 0f,
     hardwareSummary: String = "",
     modelLoadError: String? = null,
     onUrlChange: (String) -> Unit,
@@ -205,7 +207,9 @@ fun OnboardingDownloadScreen(
                         }
 
                         is ModelAvailability.Verifying -> {
+                            val clampedProgress = loadProgressFraction.coerceIn(0.02f, 1f)
                             LinearProgressIndicator(
+                                progress = { clampedProgress },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(8.dp),
@@ -213,10 +217,10 @@ fun OnboardingDownloadScreen(
                                 trackColor = AtlasColors.LightGreyDivider,
                             )
                             Text(
-                                text = if (isModelLoading) {
-                                    "Loading Inkling-2-Mini on device..."
-                                } else {
-                                    "Verifying pinned byte size & SHA-256 integrity..."
+                                text = when {
+                                    loadStageLabel.isNotBlank() -> loadStageLabel
+                                    isModelLoading -> "Loading Inkling-2-Mini on device..."
+                                    else -> "Verifying pinned byte size & SHA-256 integrity..."
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AtlasColors.GreenDark,

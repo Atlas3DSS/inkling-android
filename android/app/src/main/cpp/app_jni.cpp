@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -19,9 +22,15 @@
 #include <unordered_map>
 #include <vector>
 
+#include <android/log.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/fsverity.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -124,6 +133,184 @@ nlohmann::json build_inspect_error(const std::string& model_dir, const std::stri
       {"total_weight_bytes", 0},
       {"exl3_layers", 0},
   };
+}
+
+std::string bytes_to_hex(const std::uint8_t* data, std::size_t n) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out(n * 2u, '0');
+  for (std::size_t i = 0; i < n; ++i) {
+    out[2 * i] = kHex[(data[i] >> 4) & 0xfu];
+    out[2 * i + 1] = kHex[data[i] & 0xfu];
+  }
+  return out;
+}
+
+nlohmann::json measure_or_enable_fsverity_impl(const std::string& path, bool allow_enable) {
+  nlohmann::json out = {
+      {"supported", false},
+      {"verified", false},
+      {"immutable", false},
+      {"dev", 0},
+      {"ino", 0},
+      {"size", 0},
+      {"fsverity_sha256", ""},
+      {"error", ""},
+  };
+#if defined(__linux__) && defined(FS_IOC_MEASURE_VERITY) && defined(FS_IOC_ENABLE_VERITY)
+  if (path.empty()) {
+    out["error"] = "empty path";
+    return out;
+  }
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    out["error"] = std::string("open failed: ") + std::strerror(errno);
+    return out;
+  }
+  struct stat st{};
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    const int e = errno;
+    ::close(fd);
+    out["error"] = std::string("fstat failed or non-regular file: ") + std::strerror(e);
+    return out;
+  }
+  out["dev"] = static_cast<std::uint64_t>(st.st_dev);
+  out["ino"] = static_cast<std::uint64_t>(st.st_ino);
+  out["size"] = static_cast<std::uint64_t>(st.st_size);
+
+  auto measure_once = [&](std::string& hex_out, int& err_out) -> bool {
+    std::vector<std::uint8_t> buf(sizeof(struct fsverity_digest) + 64u, 0u);
+    auto* d = reinterpret_cast<struct fsverity_digest*>(buf.data());
+    d->digest_size = 64u;
+    if (::ioctl(fd, FS_IOC_MEASURE_VERITY, d) == 0) {
+      if (d->digest_algorithm == FS_VERITY_HASH_ALG_SHA256 && d->digest_size == 32u) {
+        hex_out = bytes_to_hex(d->digest, 32u);
+        err_out = 0;
+        return true;
+      }
+      err_out = EINVAL;
+      return false;
+    }
+    err_out = errno;
+    return false;
+  };
+
+  std::string digest_hex;
+  int m_err = 0;
+  bool ok = measure_once(digest_hex, m_err);
+  if (!ok && allow_enable && m_err == ENODATA) {
+    struct fsverity_enable_arg arg{};
+    arg.version = 1u;
+    arg.hash_algorithm = FS_VERITY_HASH_ALG_SHA256;
+    arg.block_size = 4096u;
+    if (::ioctl(fd, FS_IOC_ENABLE_VERITY, &arg) == 0) {
+      ok = measure_once(digest_hex, m_err);
+    } else {
+      m_err = errno;
+    }
+  }
+  ::close(fd);
+
+  if (!ok) {
+    out["error"] = std::string("fs-verity unavailable/unverified: ") + std::strerror(m_err);
+    return out;
+  }
+
+  // Confirm kernel-enforced immutability: O_WRONLY must fail on a verity-protected file.
+  const int wfd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+  if (wfd >= 0) {
+    ::close(wfd);
+    out["supported"] = true;
+    out["verified"] = false;
+    out["immutable"] = false;
+    out["error"] = "file remained writable after fs-verity check";
+    return out;
+  }
+  out["supported"] = true;
+  out["verified"] = true;
+  out["immutable"] = true;
+  out["fsverity_sha256"] = digest_hex;
+  return out;
+#else
+  (void)path;
+  (void)allow_enable;
+  out["error"] = "fs-verity headers unavailable";
+  return out;
+#endif
+}
+
+jlong create_session_impl(
+    JNIEnv* env,
+    const std::string& model_dir_str,
+    jint max_ctx,
+    jint expert_cache_mb,
+    jboolean kv_last_full,
+    jint kv_format,
+    const std::string& verified_pkg_sha256_hex,
+    jobject progress_cb) {
+  try {
+    jmethodID on_progress_mid = nullptr;
+    if (progress_cb != nullptr) {
+      jclass cb_cls = env->GetObjectClass(progress_cb);
+      if (cb_cls != nullptr) {
+        on_progress_mid = env->GetMethodID(cb_cls, "onProgress", "(Ljava/lang/String;JJ)V");
+        env->DeleteLocalRef(cb_cls);
+      }
+      if (on_progress_mid == nullptr && env->ExceptionCheck()) {
+        env->ExceptionClear();
+      }
+    }
+
+    ingine::portable::PortableConfig cfg;
+    cfg.max_ctx = std::clamp(static_cast<int>(max_ctx), 128, 32768);
+    cfg.expert_cache_mb = static_cast<std::size_t>(std::clamp(static_cast<int>(expert_cache_mb), 32, 6144));
+    cfg.kv_last_full = (kv_last_full != JNI_FALSE);
+    cfg.kv_format = parse_kv_format_int(kv_format);
+    cfg.verified_package_sha256_hex = verified_pkg_sha256_hex;
+    if (progress_cb != nullptr && on_progress_mid != nullptr) {
+      cfg.load_progress_cb = [env, progress_cb, on_progress_mid](
+                                 const char* stage, std::uint64_t done, std::uint64_t total) {
+        jstring jstage = env->NewStringUTF(stage ? stage : "");
+        env->CallVoidMethod(
+            progress_cb, on_progress_mid, jstage, static_cast<jlong>(done), static_cast<jlong>(total));
+        if (jstage != nullptr) env->DeleteLocalRef(jstage);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+      };
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    auto engine = ingine::portable::PortableEngine::load(fs::path(model_dir_str), cfg);
+    ingine::portable::PortableState state = engine->make_state(cfg.max_ctx);
+    const double load_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "InklingNative",
+        "session_loaded backend=%s device=%s load_ms=%.1f expert_cache_mb=%zu fast_receipt=%d pkg_sha256=%.12s",
+        engine->backend_name().c_str(),
+        engine->device_name().c_str(),
+        load_ms,
+        cfg.expert_cache_mb,
+        verified_pkg_sha256_hex.size() == 64u ? 1 : 0,
+        engine->package_sha256_hex().c_str());
+
+    auto session = std::make_shared<PortableSessionHandle>();
+    session->engine = std::move(engine);
+    session->state = std::move(state);
+    jlong handle;
+    {
+      std::lock_guard<std::mutex> lock(g_sessions_mu);
+      if (g_next_session_id == std::numeric_limits<jlong>::max()) {
+        throw std::overflow_error("native session ID exhausted");
+      }
+      handle = g_next_session_id++;
+      g_live_sessions.emplace(handle, std::move(session));
+    }
+    set_last_error("");
+    return handle;
+  } catch (const std::exception& e) {
+    set_last_error(e.what());
+    __android_log_print(ANDROID_LOG_ERROR, "InklingNative", "session_load_failed error=%s", e.what());
+    return 0;
+  }
 }
 
 }  // namespace
@@ -241,34 +428,50 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSession(
     jint expert_cache_mb,
     jboolean kv_last_full,
     jint kv_format) {
-  const std::string model_dir_str = jstr_to_cpp(env, model_dir_j);
-  try {
-    ingine::portable::PortableConfig cfg;
-    cfg.max_ctx = std::clamp(static_cast<int>(max_ctx), 128, 32768);
-    cfg.expert_cache_mb = static_cast<std::size_t>(std::clamp(static_cast<int>(expert_cache_mb), 32, 6144));
-    cfg.kv_last_full = (kv_last_full != JNI_FALSE);
-    cfg.kv_format = parse_kv_format_int(kv_format);
+  return create_session_impl(
+      env, jstr_to_cpp(env, model_dir_j), max_ctx, expert_cache_mb, kv_last_full, kv_format, "", nullptr);
+}
 
-    auto engine = ingine::portable::PortableEngine::load(fs::path(model_dir_str), cfg);
-    ingine::portable::PortableState state = engine->make_state(cfg.max_ctx);
-    auto session = std::make_shared<PortableSessionHandle>();
-    session->engine = std::move(engine);
-    session->state = std::move(state);
-    jlong handle;
-    {
-      std::lock_guard<std::mutex> lock(g_sessions_mu);
-      if (g_next_session_id == std::numeric_limits<jlong>::max()) {
-        throw std::overflow_error("native session ID exhausted");
-      }
-      handle = g_next_session_id++;
-      g_live_sessions.emplace(handle, std::move(session));
-    }
-    set_last_error("");
-    return handle;
-  } catch (const std::exception& e) {
-    set_last_error(e.what());
-    return 0;
-  }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSessionWithOptions(
+    JNIEnv* env,
+    jobject,
+    jstring model_dir_j,
+    jint max_ctx,
+    jint expert_cache_mb,
+    jboolean kv_last_full,
+    jint kv_format,
+    jstring verified_pkg_sha256_j,
+    jobject progress_cb) {
+  return create_session_impl(
+      env,
+      jstr_to_cpp(env, model_dir_j),
+      max_ctx,
+      expert_cache_mb,
+      kv_last_full,
+      kv_format,
+      jstr_to_cpp(env, verified_pkg_sha256_j),
+      progress_cb);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGetSessionPackageSha256(
+    JNIEnv* env, jobject, jlong handle) {
+  auto session = lookup_live_session(handle);
+  if (!session || !session->engine) return env->NewStringUTF("");
+  return java_string(env, session->engine->package_sha256_hex());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeMeasureFsVerityJson(
+    JNIEnv* env, jobject, jstring path_j) {
+  return java_string(env, measure_or_enable_fsverity_impl(jstr_to_cpp(env, path_j), false).dump());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeEnableAndMeasureFsVerityJson(
+    JNIEnv* env, jobject, jstring path_j) {
+  return java_string(env, measure_or_enable_fsverity_impl(jstr_to_cpp(env, path_j), true).dump());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -410,10 +613,47 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"stage_moe_gpu_ms", stats.stage_moe_gpu_ms},
         {"stage_unembed_ms", stats.stage_unembed_ms},
         {"stage_misc_ms", stats.stage_misc_ms},
+        {"decode_stage_embed_ms", stats.decode_stage_embed_ms},
+        {"decode_stage_dense_ms", stats.decode_stage_dense_ms},
+        {"decode_stage_attn_ms", stats.decode_stage_attn_ms},
+        {"decode_stage_moe_fetch_ms", stats.decode_stage_moe_fetch_ms},
+        {"decode_stage_moe_upload_ms", stats.decode_stage_moe_upload_ms},
+        {"decode_stage_moe_gpu_ms", stats.decode_stage_moe_gpu_ms},
+        {"decode_stage_unembed_ms", stats.decode_stage_unembed_ms},
+        {"decode_stage_misc_ms", stats.decode_stage_misc_ms},
+        {"decode_expert_cache_hits", stats.decode_expert_cache_hits},
+        {"decode_expert_cache_misses", stats.decode_expert_cache_misses},
+        {"decode_expert_disk_read_bytes", stats.decode_expert_disk_read_bytes},
         {"finish_reason", stats.finish_reason},
         {"checkpoint_saved", stats.checkpoint_saved},
         {"error", ""},
     };
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "InklingNative",
+        "gen_done prompt=%d reused=%d gen=%d prefill_ms=%.1f decode_ms=%.1f decode_tok_s=%.3f kv_pos=%d saved=%d "
+        "dec_stages_ms=[emb=%.1f,den=%.1f,att=%.1f,fet=%.1f,upl=%.1f,gpu=%.1f,unemb=%.1f,misc=%.1f] "
+        "dec_cache=[hits=%llu,misses=%llu,read_bytes=%llu,res_bytes=%zu]",
+        stats.prompt_tokens,
+        stats.reused_kv_tokens,
+        stats.generated_tokens,
+        stats.prefill_ms,
+        stats.decode_ms,
+        stats.decode_tok_s,
+        stats.kv_cursor_pos,
+        stats.checkpoint_saved ? 1 : 0,
+        stats.decode_stage_embed_ms,
+        stats.decode_stage_dense_ms,
+        stats.decode_stage_attn_ms,
+        stats.decode_stage_moe_fetch_ms,
+        stats.decode_stage_moe_upload_ms,
+        stats.decode_stage_moe_gpu_ms,
+        stats.decode_stage_unembed_ms,
+        stats.decode_stage_misc_ms,
+        static_cast<unsigned long long>(stats.decode_expert_cache_hits),
+        static_cast<unsigned long long>(stats.decode_expert_cache_misses),
+        static_cast<unsigned long long>(stats.decode_expert_disk_read_bytes),
+        stats.expert_cache_resident_bytes);
     return java_string(env, res.dump());
   } catch (const std::exception& e) {
     set_last_error(e.what());

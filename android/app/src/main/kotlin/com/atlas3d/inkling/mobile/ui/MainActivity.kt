@@ -27,6 +27,8 @@ class MainActivity : ComponentActivity() {
                         availability = uiState.modelAvailability,
                         downloadUrl = uiState.downloadUrlInput,
                         isModelLoading = uiState.isModelLoading,
+                        loadStageLabel = uiState.loadStageLabel,
+                        loadProgressFraction = uiState.loadProgressFraction,
                         hardwareSummary = uiState.hardwareSummary,
                         modelLoadError = uiState.modelLoadError,
                         onUrlChange = viewModel::updateDownloadUrl,

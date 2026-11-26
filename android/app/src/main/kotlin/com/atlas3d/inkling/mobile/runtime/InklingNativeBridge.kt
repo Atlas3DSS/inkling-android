@@ -10,6 +10,13 @@ fun interface TokenStreamCallback {
 }
 
 /**
+ * Determinate load/verification progress callback invoked synchronously on the calling JNI thread.
+ */
+fun interface ModelLoadProgressCallback {
+    fun onProgress(stage: String, doneBytes: Long, totalBytes: Long)
+}
+
+/**
  * Safe JNI gateway to `libinkling_app_jni.so` (device probe, native SHA-256 verification,
  * checkpoint inspection, and live Vulkan + KleidiAI `ingine_portable` streaming sessions).
  */
@@ -49,6 +56,42 @@ object InklingNativeBridge {
     ): Long {
         if (!loaded) return 0L
         return nativeCreateSession(modelDir, maxCtx, expertCacheMb, kvLastFull, kvFormat)
+    }
+
+    fun createSessionWithOptions(
+        modelDir: String,
+        maxCtx: Int = 2048,
+        expertCacheMb: Int = 512,
+        kvLastFull: Boolean = true,
+        kvFormat: Int = 1,
+        verifiedPackageSha256Hex: String = "",
+        progressCallback: ModelLoadProgressCallback? = null,
+    ): Long {
+        if (!loaded) return 0L
+        return nativeCreateSessionWithOptions(
+            modelDir,
+            maxCtx,
+            expertCacheMb,
+            kvLastFull,
+            kvFormat,
+            verifiedPackageSha256Hex,
+            progressCallback,
+        )
+    }
+
+    fun getSessionPackageSha256(handle: Long): String {
+        if (!loaded || handle == 0L) return ""
+        return nativeGetSessionPackageSha256(handle)
+    }
+
+    fun measureFsVerityJson(path: String): String {
+        if (!loaded) return """{"supported":false,"verified":false,"immutable":false,"error":"native library not loaded"}"""
+        return nativeMeasureFsVerityJson(path)
+    }
+
+    fun enableAndMeasureFsVerityJson(path: String): String {
+        if (!loaded) return """{"supported":false,"verified":false,"immutable":false,"error":"native library not loaded"}"""
+        return nativeEnableAndMeasureFsVerityJson(path)
     }
 
     fun destroySession(handle: Long) {
@@ -104,6 +147,18 @@ object InklingNativeBridge {
         kvLastFull: Boolean,
         kvFormat: Int,
     ): Long
+    private external fun nativeCreateSessionWithOptions(
+        modelDir: String,
+        maxCtx: Int,
+        expertCacheMb: Int,
+        kvLastFull: Boolean,
+        kvFormat: Int,
+        verifiedPackageSha256Hex: String,
+        progressCallback: ModelLoadProgressCallback?,
+    ): Long
+    private external fun nativeGetSessionPackageSha256(handle: Long): String
+    private external fun nativeMeasureFsVerityJson(path: String): String
+    private external fun nativeEnableAndMeasureFsVerityJson(path: String): String
     private external fun nativeDestroySession(handle: Long)
     private external fun nativeCancelGeneration(handle: Long)
     private external fun nativeResetConversation(handle: Long)

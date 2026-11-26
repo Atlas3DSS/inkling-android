@@ -5,9 +5,11 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.atlas3d.inkling.mobile.BuildConfig
 import com.atlas3d.inkling.mobile.data.ChatMessage
 import com.atlas3d.inkling.mobile.data.ChatRole
 import com.atlas3d.inkling.mobile.data.ConversationRecord
@@ -19,6 +21,8 @@ import com.atlas3d.inkling.mobile.data.ModelAvailability
 import com.atlas3d.inkling.mobile.data.ModelCatalog
 import com.atlas3d.inkling.mobile.data.ModelDownloadManager
 import com.atlas3d.inkling.mobile.data.ThinkingMode
+import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
+import kotlin.math.roundToInt
 import com.atlas3d.inkling.mobile.monetization.MonetizationProvider
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
@@ -42,6 +46,8 @@ data class MainUiState(
     val isPreviewShellMode: Boolean = true,
     val isInferenceWired: Boolean = false,
     val isModelLoading: Boolean = false,
+    val loadStageLabel: String = "",
+    val loadProgressFraction: Float = 0f,
     val modelLoadError: String? = null,
     val downloadUrlInput: String = ModelCatalog.PrimaryExl3Manifest.defaultBaseUrl,
     val conversations: List<ConversationRecord> = emptyList(),
@@ -71,6 +77,11 @@ class MainViewModel(
     private val attachDir = File(appContext.filesDir, "attachments")
     private val ckptDir = File(appContext.filesDir, "kv_ckpts")
     private val store = ConversationStore(File(appContext.filesDir, "conversations_v1.json"))
+    private val receiptStore = VerifiedPackageReceiptStore(
+        receiptFile = File(appContext.filesDir, "verified_package_receipt_v2.json"),
+        measureFsVerity = { f -> VerifiedPackageReceiptStore.parseProbeJson(InklingNativeBridge.measureFsVerityJson(f.absolutePath)) },
+        enableAndMeasureFsVerity = { f -> VerifiedPackageReceiptStore.parseProbeJson(InklingNativeBridge.enableAndMeasureFsVerityJson(f.absolutePath)) },
+    )
     private val checkpointDetector = LocalCheckpointDetector()
     private val runtimeCoordinator: ChatRuntimeCoordinator = RuntimeSessionStore.getOrCreate()
     private val downloadManager = ModelDownloadManager(
@@ -161,10 +172,22 @@ class MainViewModel(
         inspectAndWireLocalRuntimeAsync()
     }
 
-    private fun inspectAndWireLocalRuntimeAsync() {
+    private fun resolveInstallGeneration(): Pair<Long, Long> {
+        return runCatching {
+            val pi = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            pi.longVersionCode to pi.lastUpdateTime
+        }.getOrElse {
+            BuildConfig.VERSION_CODE.toLong() to 0L
+        }
+    }
+
+    private fun formatDecimalGb(bytes: Long): String =
+        String.format("%.1f GB", bytes.toDouble() / 1_000_000_000.0)
+
+    private fun inspectAndWireLocalRuntimeAsync(forceFullReverify: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             val cachedReady = RuntimeSessionStore.cachedVerifiedReady
-            if (runtimeCoordinator.isSessionReady && cachedReady != null) {
+            if (!forceFullReverify && runtimeCoordinator.isSessionReady && cachedReady != null) {
                 _uiState.update {
                     it.copy(
                         modelAvailability = cachedReady,
@@ -172,6 +195,8 @@ class MainViewModel(
                         isPreviewShellMode = false,
                         isInferenceWired = true,
                         isModelLoading = false,
+                        loadStageLabel = "",
+                        loadProgressFraction = 1f,
                         modelLoadError = null,
                         hardwareSummary = RuntimeSessionStore.cachedHardwareSummary ?: it.hardwareSummary,
                     )
@@ -189,22 +214,106 @@ class MainViewModel(
 
             when (val localScan = checkpointDetector.scan(candidateCheckpointRoots())) {
                 is LocalCheckpointResult.Verified -> {
+                    val (appVerCode, appUpdateMs) = resolveInstallGeneration()
+                    if (forceFullReverify) {
+                        receiptStore.clear()
+                    }
+                    val tReceipt0 = System.nanoTime()
+                    val fastReceiptPkgSha = if (forceFullReverify) {
+                        null
+                    } else {
+                        receiptStore.readVerifiedPackageSha256(
+                            modelDir = localScan.modelDir,
+                            allowedPrivateRoot = appContext.filesDir,
+                            appVersionCode = appVerCode,
+                            appLastUpdateTimeMs = appUpdateMs,
+                        )
+                    }
+                    val receiptCheckMs = (System.nanoTime() - tReceipt0) / 1_000_000.0
+                    val usedFastReceipt = fastReceiptPkgSha != null
+                    Log.i(
+                        "InklingReceipt",
+                        "receipt_check fast_hit=$usedFastReceipt force_reverify=$forceFullReverify check_ms=${"%.2f".format(receiptCheckMs)} model_dir=${localScan.modelDir.name}",
+                    )
+
                     _uiState.update {
                         it.copy(
                             modelAvailability = ModelAvailability.Verifying,
                             isModelLoading = true,
+                            loadStageLabel = if (usedFastReceipt) {
+                                "Verified (fs-verity) · Loading $backendLabel weights..."
+                            } else {
+                                "Loading $backendLabel weights (0%)..."
+                            },
+                            loadProgressFraction = 0.03f,
                             modelLoadError = null,
-                            hardwareSummary = "Loading on $backendLabel (${expertCacheMb} MiB cache)...",
+                            hardwareSummary = if (usedFastReceipt) {
+                                "$backendLabel (${expertCacheMb} MiB cache) · Kernel fs-verity receipt"
+                            } else {
+                                "$backendLabel (${expertCacheMb} MiB cache) · Full SHA-256 verification"
+                            },
                         )
                     }
+                    val tOpen0 = System.nanoTime()
                     val sessionRes = runtimeCoordinator.openSession(
                         modelDir = localScan.modelDir,
                         maxCtx = 2048,
                         expertCacheMb = expertCacheMb,
                         kvLastFull = true,
                         kvFormat = 1,
+                        verifiedPackageSha256Hex = fastReceiptPkgSha.orEmpty(),
+                        onLoadProgress = { stage, doneBytes, totalBytes ->
+                            val rawFrac = if (totalBytes > 0L) {
+                                (doneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            val (uiFrac, label) = when (stage) {
+                                "loading_weights" -> {
+                                    val mapped = if (usedFastReceipt) {
+                                        0.04f + rawFrac * 0.90f
+                                    } else {
+                                        0.04f + rawFrac * 0.16f
+                                    }
+                                    val pct = (rawFrac * 100f).roundToInt()
+                                    mapped to "Loading weights: ${formatDecimalGb(doneBytes)} / ${formatDecimalGb(totalBytes)} ($pct%)"
+                                }
+                                "verifying_weights" -> {
+                                    val mapped = 0.20f + rawFrac * 0.75f
+                                    val pct = (rawFrac * 100f).roundToInt()
+                                    mapped to "Verifying weights: ${formatDecimalGb(doneBytes)} / ${formatDecimalGb(totalBytes)} ($pct%)"
+                                }
+                                "init_vulkan" -> 0.96f to "Initializing $backendLabel shaders..."
+                                else -> 0.50f to "Preparing $backendLabel runtime..."
+                            }
+                            _uiState.update { st ->
+                                st.copy(
+                                    loadStageLabel = label,
+                                    loadProgressFraction = uiFrac.coerceIn(0.03f, 0.99f),
+                                )
+                            }
+                        },
                     )
+                    val openMs = (System.nanoTime() - tOpen0) / 1_000_000.0
                     if (sessionRes.ok) {
+                        if (!usedFastReceipt && sessionRes.packageSha256Hex.length == 64) {
+                            _uiState.update { st ->
+                                st.copy(
+                                    loadStageLabel = "Sealing kernel integrity (fs-verity)...",
+                                    loadProgressFraction = 0.98f,
+                                )
+                            }
+                            val sealRes = receiptStore.sealAndWriteReceipt(
+                                modelDir = localScan.modelDir,
+                                allowedPrivateRoot = appContext.filesDir,
+                                appVersionCode = appVerCode,
+                                appLastUpdateTimeMs = appUpdateMs,
+                                packageSha256Hex = sessionRes.packageSha256Hex,
+                            )
+                            Log.i("InklingReceipt", "receipt_seal sealed=${sealRes.sealed} reason=${sealRes.reason}")
+                        }
+                        Log.i(
+                            "InklingReceipt",
+                            "cold_load_complete fast_receipt=$usedFastReceipt open_ms=${"%.1f".format(openMs)} pkg_sha=${sessionRes.packageSha256Hex.take(12)}",
+                        )
                         val ready = ModelAvailability.Ready(
                             modelFile = localScan.modelDir,
                             verifiedBytes = localScan.totalWeightBytes,
@@ -220,6 +329,8 @@ class MainViewModel(
                                 isPreviewShellMode = false,
                                 isInferenceWired = true,
                                 isModelLoading = false,
+                                loadStageLabel = "",
+                                loadProgressFraction = 1f,
                                 modelLoadError = null,
                                 hardwareSummary = summary,
                             )
@@ -238,6 +349,8 @@ class MainViewModel(
                                 isInferenceWired = false,
                                 isPreviewShellMode = true,
                                 isModelLoading = false,
+                                loadStageLabel = "",
+                                loadProgressFraction = 0f,
                                 modelLoadError = sessionRes.error,
                                 hardwareSummary = "$backendLabel · Load Failed (${sessionRes.error.take(48)})",
                             )
@@ -348,15 +461,22 @@ class MainViewModel(
     }
 
     fun refreshLocalModelCheck() {
+        receiptStore.clear()
+        RuntimeSessionStore.cachedVerifiedReady = null
+        RuntimeSessionStore.cachedHardwareSummary = null
+        runtimeCoordinator.closeSession()
         _uiState.update { current ->
-            val keepReady = current.modelAvailability is ModelAvailability.Ready && runtimeCoordinator.isSessionReady
             current.copy(
-                modelAvailability = if (keepReady) current.modelAvailability else ModelAvailability.Verifying,
-                isPreviewShellMode = !runtimeCoordinator.isSessionReady,
-                isInferenceWired = runtimeCoordinator.isSessionReady,
+                modelAvailability = ModelAvailability.Verifying,
+                isPreviewShellMode = true,
+                isInferenceWired = false,
+                isModelLoading = true,
+                loadStageLabel = "Starting full SHA-256 verification...",
+                loadProgressFraction = 0.02f,
+                modelLoadError = null,
             )
         }
-        inspectAndWireLocalRuntimeAsync()
+        inspectAndWireLocalRuntimeAsync(forceFullReverify = true)
     }
 
     /**
