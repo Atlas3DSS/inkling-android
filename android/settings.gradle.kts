@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "InklingAndroid"
 include(":probe-app")
+include(":app")
