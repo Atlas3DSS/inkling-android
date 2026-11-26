@@ -147,10 +147,11 @@ class HomeBrainClient(
 
         val modelId = modelIdHint.ifBlank { fetchFirstModelId(base) }.ifBlank { "inkling-2-mini" }
         val effort = when (thinkingMode) {
-            ThinkingMode.OFF -> "off"
+            ThinkingMode.OFF -> "none"
             ThinkingMode.LOW -> "low"
             ThinkingMode.MEDIUM -> "medium"
         }
+        val enableThinking = (thinkingMode != ThinkingMode.OFF)
 
         val payload = buildString {
             append("{\"model\":")
@@ -159,6 +160,7 @@ class HomeBrainClient(
             append(MiniJson.encodeChatMessagesJson(messages))
             append(",\"stream\":true,\"stream_options\":{\"include_usage\":true}")
             append(",\"temperature\":0.0,\"max_tokens\":").append(maxTokens)
+            append(",\"enable_thinking\":").append(enableThinking)
             append(",\"reasoning_effort\":")
             MiniJson.appendString(this, effort)
             append('}')

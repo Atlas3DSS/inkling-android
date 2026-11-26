@@ -1059,7 +1059,8 @@ class AppCoreUnitTest {
             assertEquals("check ", res.reasoning)
             assertEquals(30, res.cachedPromptTokens)
             assertTrue(res.firstTokenTtftMs >= 0.0)
-            assertTrue(capturedBody.toString().contains("\"reasoning_effort\":\"off\""))
+            assertTrue(capturedBody.toString().contains("\"reasoning_effort\":\"none\""))
+            assertTrue(capturedBody.toString().contains("\"enable_thinking\":false"))
         } finally {
             server.close()
             t.join(1000L)
