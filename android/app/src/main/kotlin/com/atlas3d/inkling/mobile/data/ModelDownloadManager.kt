@@ -97,36 +97,60 @@ class ModelDownloadManager(
             return err
         }
 
+        val trimmed = urlString.trim()
         val target = targetFile()
         if (target.isFile) {
             onState(ModelAvailability.Verifying)
             val checked = verifyExistingTarget(target)
-            onState(checked)
-            return checked
-        }
-
-        val trimmed = urlString.trim()
-        if (trimmed.isEmpty()) {
-            val err = ModelAvailability.Error(
-                message = "No mirror URL configured yet. Open UI Preview or paste a verified checkpoint URL.",
-                downloadedBytes = partFile().takeIf { it.isFile }?.length() ?: 0L,
-                expectedBytes = spec.expectedBytes,
-            )
-            onState(err)
-            return err
+            if (checked is ModelAvailability.Ready || trimmed.isEmpty()) {
+                onState(checked)
+                return checked
+            }
+            // Explicit mirror retry on a corrupt final file discards it and fetches a fresh copy.
+            target.delete()
         }
 
         val part = partFile()
-        var existing = if (part.isFile) part.length() else 0L
-        if (existing > spec.expectedBytes) {
+        if (part.isFile) {
+            val partLen = part.length()
+            if (partLen == spec.expectedBytes) {
+                onState(ModelAvailability.Verifying)
+                val partChecked = verifyPinnedArtifact(part)
+                if (partChecked is ModelAvailability.Ready) {
+                    val promoted = promoteVerifiedPart(part, target)
+                    onState(promoted)
+                    return promoted
+                }
+                if (trimmed.isEmpty()) {
+                    onState(partChecked)
+                    return partChecked
+                }
+                part.delete()
+            } else if (partLen > spec.expectedBytes) {
+                val overErr = ModelAvailability.Error(
+                    message = "Partial file size ($partLen bytes) exceeds pinned size (${spec.expectedBytes} bytes).",
+                    downloadedBytes = partLen,
+                    expectedBytes = spec.expectedBytes,
+                )
+                if (trimmed.isEmpty()) {
+                    onState(overErr)
+                    return overErr
+                }
+                part.delete()
+            }
+        }
+
+        if (trimmed.isEmpty()) {
             val err = ModelAvailability.Error(
-                message = "Partial file size ($existing bytes) exceeds pinned size (${spec.expectedBytes} bytes).",
-                downloadedBytes = existing,
+                message = "No mirror URL configured yet. Open UI Preview or paste a verified checkpoint URL.",
+                downloadedBytes = part.takeIf { it.isFile }?.length() ?: 0L,
                 expectedBytes = spec.expectedBytes,
             )
             onState(err)
             return err
         }
+
+        var existing = if (part.isFile) part.length() else 0L
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
@@ -215,11 +239,7 @@ class ModelDownloadManager(
                 return checked
             }
 
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
-                part.delete()
-            }
-            val finalState = verifyExistingTarget(target)
+            val finalState = promoteVerifiedPart(part, target)
             onState(finalState)
             return finalState
         } catch (t: Throwable) {
@@ -241,6 +261,15 @@ class ModelDownloadManager(
         if (target.isFile) return target.length()
         val part = partFile()
         return if (part.isFile) part.length() else 0L
+    }
+
+    private fun promoteVerifiedPart(part: File, target: File): ModelAvailability {
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) {
+            part.copyTo(target, overwrite = true)
+            part.delete()
+        }
+        return verifyExistingTarget(target)
     }
 
     private fun verifyExistingTarget(target: File): ModelAvailability =

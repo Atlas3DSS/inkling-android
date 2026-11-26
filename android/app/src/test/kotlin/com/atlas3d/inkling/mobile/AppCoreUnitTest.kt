@@ -22,8 +22,23 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class AppCoreUnitTest {
+
+    private data class RecordedHttpServer(
+        val socket: ServerSocket,
+        val thread: Thread,
+        val requestCount: AtomicInteger,
+        val requestedRanges: CopyOnWriteArrayList<String?>,
+    ) : AutoCloseable {
+        val port: Int get() = socket.localPort
+        override fun close() {
+            socket.close()
+            thread.join(1000L)
+        }
+    }
 
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -39,51 +54,57 @@ class AppCoreUnitTest {
             defaultDownloadUrl = "",
         )
 
-    private fun startHttpServer(payload: ByteArray, forceStatus: Int? = null): Pair<ServerSocket, Thread> {
-        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+    private fun startHttpServer(payload: ByteArray, forceStatus: Int? = null): RecordedHttpServer {
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val count = AtomicInteger(0)
+        val ranges = CopyOnWriteArrayList<String?>()
         val thread = Thread {
-            runCatching {
-                server.accept().use { socket ->
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
-                    var rangeHeader: String? = null
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Range:", ignoreCase = true)) {
-                            rangeHeader = line.substringAfter(':').trim()
+            while (!server.isClosed) {
+                runCatching {
+                    server.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+                        var rangeHeader: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Range:", ignoreCase = true)) {
+                                rangeHeader = line.substringAfter(':').trim()
+                            }
                         }
+                        count.incrementAndGet()
+                        ranges.add(rangeHeader)
+                        val out = socket.getOutputStream()
+                        if (forceStatus != null && forceStatus != 200 && forceStatus != 206) {
+                            out.write("HTTP/1.1 $forceStatus Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                        } else if (rangeHeader != null && rangeHeader!!.startsWith("bytes=")) {
+                            val start = rangeHeader!!.removePrefix("bytes=").substringBefore('-').toInt()
+                            val slice = payload.copyOfRange(start, payload.size)
+                            val headers = buildString {
+                                append("HTTP/1.1 206 Partial Content\r\n")
+                                append("Content-Length: ${slice.size}\r\n")
+                                append("Content-Range: bytes $start-${payload.size - 1}/${payload.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.US_ASCII))
+                            out.write(slice)
+                        } else {
+                            val headers = buildString {
+                                append("HTTP/1.1 200 OK\r\n")
+                                append("Content-Length: ${payload.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.US_ASCII))
+                            out.write(payload)
+                        }
+                        out.flush()
                     }
-                    val out = socket.getOutputStream()
-                    if (forceStatus != null && forceStatus != 200 && forceStatus != 206) {
-                        out.write("HTTP/1.1 $forceStatus Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-                    } else if (rangeHeader != null && rangeHeader!!.startsWith("bytes=")) {
-                        val start = rangeHeader!!.removePrefix("bytes=").substringBefore('-').toInt()
-                        val slice = payload.copyOfRange(start, payload.size)
-                        val headers = buildString {
-                            append("HTTP/1.1 206 Partial Content\r\n")
-                            append("Content-Length: ${slice.size}\r\n")
-                            append("Content-Range: bytes $start-${payload.size - 1}/${payload.size}\r\n")
-                            append("Connection: close\r\n\r\n")
-                        }
-                        out.write(headers.toByteArray(Charsets.US_ASCII))
-                        out.write(slice)
-                    } else {
-                        val headers = buildString {
-                            append("HTTP/1.1 200 OK\r\n")
-                            append("Content-Length: ${payload.size}\r\n")
-                            append("Connection: close\r\n\r\n")
-                        }
-                        out.write(headers.toByteArray(Charsets.US_ASCII))
-                        out.write(payload)
-                    }
-                    out.flush()
                 }
             }
         }.apply {
             isDaemon = true
             start()
         }
-        return server to thread
+        return RecordedHttpServer(server, thread, count, ranges)
     }
 
     @Test
@@ -138,28 +159,26 @@ class AppCoreUnitTest {
     fun newDownloadVerifiesSizeAndDigestAndRejectsBadDigest() {
         val dir = Files.createTempDirectory("atlas_new_dl_test").toFile()
         val payload = "Atlas3DSS-Inkling2Mini-FreshDownload".toByteArray(Charsets.UTF_8)
-        val (goodServer, goodThread) = startHttpServer(payload)
+        val goodServer = startHttpServer(payload)
         val badPayload = ByteArray(payload.size) { 0x2A }
-        val (badServer, badThread) = startHttpServer(badPayload)
+        val badServer = startHttpServer(badPayload)
         try {
             val spec = pinnedSpecFor("model.ingine", payload)
 
             val badDir = File(dir, "bad").apply { mkdirs() }
             val badMgr = ModelDownloadManager(badDir, spec)
-            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.localPort}/m") { }
+            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.port}/m") { }
             assertTrue(badRes is ModelAvailability.Error)
             assertFalse(badMgr.targetFile().exists())
 
             val goodDir = File(dir, "good").apply { mkdirs() }
             val goodMgr = ModelDownloadManager(goodDir, spec)
-            val goodRes = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.localPort}/m") { }
+            val goodRes = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.port}/m") { }
             assertTrue(goodRes is ModelAvailability.Ready)
             assertEquals(payload.toList(), goodMgr.targetFile().readBytes().toList())
         } finally {
             goodServer.close()
             badServer.close()
-            goodThread.join(1000L)
-            badThread.join(1000L)
             dir.deleteRecursively()
         }
     }
@@ -169,8 +188,8 @@ class AppCoreUnitTest {
         val dir = Files.createTempDirectory("atlas_resume_dl_test").toFile()
         val payload = "Atlas3DSS-Inkling2Mini-EXL3-CheckpointPayload".toByteArray(Charsets.UTF_8)
         val split = 14
-        val (goodServer, goodThread) = startHttpServer(payload)
-        val (badServer, badThread) = startHttpServer(payload)
+        val goodServer = startHttpServer(payload)
+        val badServer = startHttpServer(payload)
         try {
             val spec = pinnedSpecFor("model.ingine", payload)
 
@@ -181,7 +200,7 @@ class AppCoreUnitTest {
             val partial = goodMgr.inspectInitialState()
             assertTrue(partial is ModelAvailability.PartialResumeAvailable)
             assertEquals(split.toLong(), (partial as ModelAvailability.PartialResumeAvailable).downloadedBytes)
-            val res = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.localPort}/m") { }
+            val res = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.port}/m") { }
             assertTrue(res is ModelAvailability.Ready)
             assertEquals(payload.toList(), goodMgr.targetFile().readBytes().toList())
 
@@ -189,21 +208,95 @@ class AppCoreUnitTest {
             val badDir = File(dir, "bad_resume").apply { mkdirs() }
             val badMgr = ModelDownloadManager(badDir, spec)
             badMgr.partFile().writeBytes(ByteArray(split) { 0x7F })
-            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.localPort}/m") { }
+            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.port}/m") { }
             assertTrue(badRes is ModelAvailability.Error)
             assertFalse(badMgr.targetFile().exists())
 
-            // Oversized .part rejected
+            // Oversized .part rejected offline & against unreachable mirror
             val overDir = File(dir, "over_resume").apply { mkdirs() }
             val overMgr = ModelDownloadManager(overDir, spec)
             overMgr.partFile().writeBytes(ByteArray(payload.size + 1) { 0x11 })
             assertTrue(overMgr.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(overMgr.downloadOrResume("") { } is ModelAvailability.Error)
             assertTrue(overMgr.downloadOrResume("http://127.0.0.1:9/m") { } is ModelAvailability.Error)
         } finally {
             goodServer.close()
             badServer.close()
-            goodThread.join(1000L)
-            badThread.join(1000L)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun completeValidPartPromotesOfflineAndOnlineWithoutRequests() {
+        val dir = Files.createTempDirectory("atlas_complete_part_test").toFile()
+        val payload = "Atlas3DSS-Complete-Part-ZeroRequests".toByteArray(Charsets.UTF_8)
+        val server = startHttpServer(payload)
+        try {
+            val spec = pinnedSpecFor("model.ingine", payload)
+
+            // Offline promotion (empty URL)
+            val offlineDir = File(dir, "offline").apply { mkdirs() }
+            val offlineMgr = ModelDownloadManager(offlineDir, spec)
+            offlineMgr.partFile().writeBytes(payload)
+            val offlineRes = offlineMgr.downloadOrResume("") { }
+            assertTrue(offlineRes is ModelAvailability.Ready)
+            assertTrue(offlineMgr.targetFile().isFile)
+            assertFalse(offlineMgr.partFile().exists())
+
+            // Online promotion makes zero mirror requests
+            val onlineDir = File(dir, "online").apply { mkdirs() }
+            val onlineMgr = ModelDownloadManager(onlineDir, spec)
+            onlineMgr.partFile().writeBytes(payload)
+            val onlineRes = onlineMgr.downloadOrResume("http://127.0.0.1:${server.port}/m") { }
+            assertTrue(onlineRes is ModelAvailability.Ready)
+            assertEquals(0, server.requestCount.get())
+            assertTrue(onlineMgr.targetFile().isFile)
+            assertEquals(payload.toList(), onlineMgr.targetFile().readBytes().toList())
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptTargetOrCompletePartRecoversWhenMirrorUrlProvided() {
+        val dir = Files.createTempDirectory("atlas_recovery_retry_test").toFile()
+        val payload = "Atlas3DSS-Recovery-Retry-VerifiedPayload".toByteArray(Charsets.UTF_8)
+        val server = startHttpServer(payload)
+        try {
+            val spec = pinnedSpecFor("model.ingine", payload)
+            val url = "http://127.0.0.1:${server.port}/m"
+
+            // Corrupt 1-byte final file recovers cleanly when mirror URL supplied
+            val target1Dir = File(dir, "corrupt_1b").apply { mkdirs() }
+            val mgr1 = ModelDownloadManager(target1Dir, spec)
+            mgr1.targetFile().writeBytes(byteArrayOf(0x01))
+            val res1 = mgr1.downloadOrResume(url) { }
+            assertTrue(res1 is ModelAvailability.Ready)
+            assertEquals(1, server.requestCount.get())
+            assertEquals(payload.toList(), mgr1.targetFile().readBytes().toList())
+
+            // Corrupt same-size final file recovers cleanly when mirror URL supplied
+            val targetSameDir = File(dir, "corrupt_same").apply { mkdirs() }
+            val mgr2 = ModelDownloadManager(targetSameDir, spec)
+            mgr2.targetFile().writeBytes(ByteArray(payload.size) { 0x33 })
+            val res2 = mgr2.downloadOrResume(url) { }
+            assertTrue(res2 is ModelAvailability.Ready)
+            assertEquals(2, server.requestCount.get())
+            assertEquals(payload.toList(), mgr2.targetFile().readBytes().toList())
+
+            // Complete corrupt .part fails offline and recovers via mirror URL
+            val badPartDir = File(dir, "corrupt_part").apply { mkdirs() }
+            val mgr3 = ModelDownloadManager(badPartDir, spec)
+            mgr3.partFile().writeBytes(ByteArray(payload.size) { 0x44 })
+            assertTrue(mgr3.downloadOrResume("") { } is ModelAvailability.Error)
+            assertFalse(mgr3.targetFile().exists())
+            val res3 = mgr3.downloadOrResume(url) { }
+            assertTrue(res3 is ModelAvailability.Ready)
+            assertEquals(3, server.requestCount.get())
+            assertEquals(payload.toList(), mgr3.targetFile().readBytes().toList())
+        } finally {
+            server.close()
             dir.deleteRecursively()
         }
     }
