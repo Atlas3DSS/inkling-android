@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -54,6 +53,7 @@ fun OnboardingDownloadScreen(
     onContinuePreview: () -> Unit,
 ) {
     var showMirrorField by remember { mutableStateOf(false) }
+    val hasPinnedCatalog = ModelCatalog.PrimaryModel.hasPinnedArtifact()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
@@ -96,7 +96,11 @@ fun OnboardingDownloadScreen(
                     shape = RoundedCornerShape(20.dp),
                 ) {
                     Text(
-                        text = "100% On-Device · Offline AI",
+                        text = if (hasPinnedCatalog) {
+                            "100% On-Device · Offline AI"
+                        } else {
+                            "Atlas Inkling · Preview Shell"
+                        },
                         color = AtlasColors.LimePrimary,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -162,7 +166,7 @@ fun OnboardingDownloadScreen(
                                 trackColor = AtlasColors.LightGreyDivider,
                             )
                             Text(
-                                text = "Verifying SHA-256 checkpoint integrity...",
+                                text = "Verifying pinned byte size & SHA-256 integrity...",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AtlasColors.GreenDark,
                             )
@@ -210,7 +214,7 @@ fun OnboardingDownloadScreen(
                                     value = downloadUrl,
                                     onValueChange = onUrlChange,
                                     singleLine = true,
-                                    label = { Text("Checkpoint Mirror URL (optional)") },
+                                    label = { Text("Verified Checkpoint URL (optional)") },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -226,7 +230,7 @@ fun OnboardingDownloadScreen(
                                 ),
                             ) {
                                 Text(
-                                    text = if (availability.downloadedBytes > 0L) "Resume Download" else "Download Model",
+                                    text = if (availability.downloadedBytes > 0L) "Verify / Resume Download" else "Download Model",
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -258,7 +262,7 @@ fun OnboardingDownloadScreen(
                                     contentColor = AtlasColors.CharcoalDark,
                                 ),
                             ) {
-                                Text("1-Tap Download & Setup (9 GB)", fontWeight = FontWeight.SemiBold)
+                                Text("1-Tap Download & Verify (9 GB)", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -272,17 +276,17 @@ fun OnboardingDownloadScreen(
                             Text(if (showMirrorField) "Hide URL" else "Custom URL")
                         }
                         TextButton(onClick = onRefreshCheck) {
-                            Text("Check Local File")
+                            Text("Verify Local File")
                         }
                         TextButton(onClick = onContinuePreview) {
-                            Text("Open Chat", color = AtlasColors.GreenDark)
+                            Text("Open UI Preview", color = AtlasColors.GreenDark)
                         }
                     }
                 }
             }
 
             Text(
-                text = "Runs privately on Snapdragon 8 Gen 3 / Adreno 750 · Zero cloud telemetry",
+                text = "Atlas 3DSS Inkling · Strictly requires pinned size + SHA-256 verification",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFFB8C0C4),
             )

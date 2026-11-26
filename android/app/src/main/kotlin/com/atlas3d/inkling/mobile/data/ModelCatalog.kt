@@ -22,7 +22,16 @@ data class ModelSpec(
     val expectedBytes: Long,
     val expectedSha256Hex: String,
     val defaultDownloadUrl: String,
-)
+) {
+    fun hasPinnedArtifact(): Boolean = expectedBytes > 0L && isValidSha256Hex(expectedSha256Hex)
+
+    companion object {
+        fun isValidSha256Hex(value: String): Boolean =
+            value.length == 64 && value.all { ch ->
+                ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+            }
+    }
+}
 
 object ModelCatalog {
     val PrimaryModel = ModelSpec(

@@ -6,10 +6,12 @@ import com.atlas3d.inkling.mobile.data.ConversationRecord
 import com.atlas3d.inkling.mobile.data.ConversationStore
 import com.atlas3d.inkling.mobile.data.ConversationStoreSnapshot
 import com.atlas3d.inkling.mobile.data.ModelAvailability
+import com.atlas3d.inkling.mobile.data.ModelCatalog
 import com.atlas3d.inkling.mobile.data.ModelDownloadManager
 import com.atlas3d.inkling.mobile.data.ModelSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,64 +21,27 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.security.MessageDigest
 
 class AppCoreUnitTest {
 
-    @Test
-    fun conversationStoreRoundTripsAtomicKvAndAttachments() {
-        val dir = Files.createTempDirectory("atlas_conv_test").toFile()
-        try {
-            val storeFile = File(dir, "conversations_v1.json")
-            val store = ConversationStore(storeFile)
-            val conv = ConversationRecord(
-                id = "conv-123",
-                title = "Wheel Fitment Check",
-                updatedAtMs = 1700000005000L,
-                thinkingMode = ThinkingMode.MEDIUM,
-                kvCheckpointPath = "/tmp/conv-123.kv_ckpt_v1",
-                kvCursorPos = 48,
-                messages = listOf(
-                    ChatMessage(
-                        id = "u-1",
-                        role = ChatRole.USER,
-                        text = "Inspect \"escaped\" quote\nand newline",
-                        attachmentUri = "content://media/external/images/42",
-                        timestampMs = 1700000001000L,
-                    ),
-                    ChatMessage(
-                        id = "a-1",
-                        role = ChatRole.ASSISTANT,
-                        text = "Looks solid on-device.",
-                        thinkingSummary = "Thinking: Med",
-                        timestampMs = 1700000005000L,
-                    ),
-                ),
-            )
-            store.save(ConversationStoreSnapshot("conv-123", listOf(conv)))
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-            val reloaded = ConversationStore(storeFile).load()
-            assertEquals("conv-123", reloaded.activeConversationId)
-            assertEquals(1, reloaded.conversations.size)
-            val r = reloaded.conversations.first()
-            assertEquals(ThinkingMode.MEDIUM, r.thinkingMode)
-            assertEquals("/tmp/conv-123.kv_ckpt_v1", r.kvCheckpointPath)
-            assertEquals(48, r.kvCursorPos)
-            assertEquals(2, r.messages.size)
-            assertEquals("content://media/external/images/42", r.messages[0].attachmentUri)
-            assertEquals("Inspect \"escaped\" quote\nand newline", r.messages[0].text)
-            assertEquals("Thinking: Med", r.messages[1].thinkingSummary)
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
+    private fun pinnedSpecFor(fileName: String, payload: ByteArray): ModelSpec =
+        ModelSpec(
+            id = "test-model",
+            displayName = "Test",
+            quantSummary = "EXL3",
+            fileName = fileName,
+            expectedBytes = payload.size.toLong(),
+            expectedSha256Hex = sha256Hex(payload),
+            defaultDownloadUrl = "",
+        )
 
-    @Test
-    fun modelDownloadManagerResumesPartFileViaHttpRange() {
-        val dir = Files.createTempDirectory("atlas_dl_test").toFile()
-        val payload = "Atlas3DSS-Inkling2Mini-EXL3-CheckpointPayload".toByteArray(Charsets.UTF_8)
-        val split = 14
+    private fun startHttpServer(payload: ByteArray, forceStatus: Int? = null): Pair<ServerSocket, Thread> {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
-        val serverThread = Thread {
+        val thread = Thread {
             runCatching {
                 server.accept().use { socket ->
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
@@ -89,7 +54,9 @@ class AppCoreUnitTest {
                         }
                     }
                     val out = socket.getOutputStream()
-                    if (rangeHeader != null && rangeHeader!!.startsWith("bytes=")) {
+                    if (forceStatus != null && forceStatus != 200 && forceStatus != 206) {
+                        out.write("HTTP/1.1 $forceStatus Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    } else if (rangeHeader != null && rangeHeader!!.startsWith("bytes=")) {
                         val start = rangeHeader!!.removePrefix("bytes=").substringBefore('-').toInt()
                         val slice = payload.copyOfRange(start, payload.size)
                         val headers = buildString {
@@ -116,31 +83,173 @@ class AppCoreUnitTest {
             isDaemon = true
             start()
         }
-        try {
-            val partDir = File(dir, "models").apply { mkdirs() }
-            val spec = ModelSpec(
-                id = "test-model",
-                displayName = "Test",
-                quantSummary = "EXL3",
-                fileName = "model.ingine",
-                expectedBytes = payload.size.toLong(),
-                expectedSha256Hex = "",
-                defaultDownloadUrl = "",
-            )
-            val mgr = ModelDownloadManager(partDir, spec)
-            mgr.partFile().writeBytes(payload.copyOfRange(0, split))
+        return server to thread
+    }
 
-            val partial = mgr.inspectInitialState()
+    @Test
+    fun unpinnedCatalogRejectsOneByteFileOnBothEntryPoints() {
+        val dir = Files.createTempDirectory("atlas_unpinned_test").toFile()
+        try {
+            assertFalse(ModelCatalog.PrimaryModel.hasPinnedArtifact())
+            val modelsDir = File(dir, "models").apply { mkdirs() }
+            val mgr = ModelDownloadManager(modelsDir, ModelCatalog.PrimaryModel)
+            mgr.targetFile().writeBytes(byteArrayOf(0x42))
+
+            assertTrue(mgr.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(mgr.downloadOrResume("http://127.0.0.1:9/ignored") { } is ModelAvailability.Error)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun existingFileRequiresPinnedExactSizeAndDigest() {
+        val dir = Files.createTempDirectory("atlas_existing_test").toFile()
+        try {
+            val payload = "Atlas3DSS-Pinned-Existing-Payload".toByteArray(Charsets.UTF_8)
+            val spec = pinnedSpecFor("model.ingine", payload)
+            val modelsDir = File(dir, "models").apply { mkdirs() }
+            val mgr = ModelDownloadManager(modelsDir, spec)
+
+            // 1-byte file rejected on both inspect and downloadOrResume
+            mgr.targetFile().writeBytes(byteArrayOf(1))
+            assertTrue(mgr.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(mgr.downloadOrResume("") { } is ModelAvailability.Error)
+
+            // Same-size corrupt digest rejected on both
+            val wrongDigest = ByteArray(payload.size) { 0x55 }
+            mgr.targetFile().writeBytes(wrongDigest)
+            assertTrue(mgr.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(mgr.downloadOrResume("") { } is ModelAvailability.Error)
+
+            // Exact size + exact digest accepted
+            mgr.targetFile().writeBytes(payload)
+            val readyInspect = mgr.inspectInitialState()
+            assertTrue(readyInspect is ModelAvailability.Ready)
+            assertEquals(payload.size.toLong(), (readyInspect as ModelAvailability.Ready).verifiedBytes)
+            assertEquals(spec.expectedSha256Hex, readyInspect.verifiedSha256Hex)
+            assertTrue(mgr.downloadOrResume("") { } is ModelAvailability.Ready)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newDownloadVerifiesSizeAndDigestAndRejectsBadDigest() {
+        val dir = Files.createTempDirectory("atlas_new_dl_test").toFile()
+        val payload = "Atlas3DSS-Inkling2Mini-FreshDownload".toByteArray(Charsets.UTF_8)
+        val (goodServer, goodThread) = startHttpServer(payload)
+        val badPayload = ByteArray(payload.size) { 0x2A }
+        val (badServer, badThread) = startHttpServer(badPayload)
+        try {
+            val spec = pinnedSpecFor("model.ingine", payload)
+
+            val badDir = File(dir, "bad").apply { mkdirs() }
+            val badMgr = ModelDownloadManager(badDir, spec)
+            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.localPort}/m") { }
+            assertTrue(badRes is ModelAvailability.Error)
+            assertFalse(badMgr.targetFile().exists())
+
+            val goodDir = File(dir, "good").apply { mkdirs() }
+            val goodMgr = ModelDownloadManager(goodDir, spec)
+            val goodRes = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.localPort}/m") { }
+            assertTrue(goodRes is ModelAvailability.Ready)
+            assertEquals(payload.toList(), goodMgr.targetFile().readBytes().toList())
+        } finally {
+            goodServer.close()
+            badServer.close()
+            goodThread.join(1000L)
+            badThread.join(1000L)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resumedDownloadVerifiesCombinedDigestAndRejectsCorruption() {
+        val dir = Files.createTempDirectory("atlas_resume_dl_test").toFile()
+        val payload = "Atlas3DSS-Inkling2Mini-EXL3-CheckpointPayload".toByteArray(Charsets.UTF_8)
+        val split = 14
+        val (goodServer, goodThread) = startHttpServer(payload)
+        val (badServer, badThread) = startHttpServer(payload)
+        try {
+            val spec = pinnedSpecFor("model.ingine", payload)
+
+            // Valid .part prefix + HTTP 206 tail -> Ready
+            val goodDir = File(dir, "good_resume").apply { mkdirs() }
+            val goodMgr = ModelDownloadManager(goodDir, spec)
+            goodMgr.partFile().writeBytes(payload.copyOfRange(0, split))
+            val partial = goodMgr.inspectInitialState()
             assertTrue(partial is ModelAvailability.PartialResumeAvailable)
             assertEquals(split.toLong(), (partial as ModelAvailability.PartialResumeAvailable).downloadedBytes)
+            val res = goodMgr.downloadOrResume("http://127.0.0.1:${goodServer.localPort}/m") { }
+            assertTrue(res is ModelAvailability.Ready)
+            assertEquals(payload.toList(), goodMgr.targetFile().readBytes().toList())
 
-            val url = "http://127.0.0.1:${server.localPort}/model.ingine"
-            val result = mgr.downloadOrResume(url) { }
-            assertTrue(result is ModelAvailability.Ready)
-            assertEquals(payload.toList(), mgr.targetFile().readBytes().toList())
+            // Corrupted .part prefix + HTTP 206 tail -> same length, bad digest -> Error
+            val badDir = File(dir, "bad_resume").apply { mkdirs() }
+            val badMgr = ModelDownloadManager(badDir, spec)
+            badMgr.partFile().writeBytes(ByteArray(split) { 0x7F })
+            val badRes = badMgr.downloadOrResume("http://127.0.0.1:${badServer.localPort}/m") { }
+            assertTrue(badRes is ModelAvailability.Error)
+            assertFalse(badMgr.targetFile().exists())
+
+            // Oversized .part rejected
+            val overDir = File(dir, "over_resume").apply { mkdirs() }
+            val overMgr = ModelDownloadManager(overDir, spec)
+            overMgr.partFile().writeBytes(ByteArray(payload.size + 1) { 0x11 })
+            assertTrue(overMgr.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(overMgr.downloadOrResume("http://127.0.0.1:9/m") { } is ModelAvailability.Error)
         } finally {
-            server.close()
-            serverThread.join(1000L)
+            goodServer.close()
+            badServer.close()
+            goodThread.join(1000L)
+            badThread.join(1000L)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun conversationStoreRoundTripsAtomicTranscriptsAndAttachments() {
+        val dir = Files.createTempDirectory("atlas_conv_test").toFile()
+        try {
+            val storeFile = File(dir, "conversations_v1.json")
+            val store = ConversationStore(storeFile)
+            val conv = ConversationRecord(
+                id = "conv-123",
+                title = "Wheel Fitment Check",
+                updatedAtMs = 1700000005000L,
+                thinkingMode = ThinkingMode.MEDIUM,
+                kvCheckpointPath = null,
+                kvCursorPos = 0,
+                messages = listOf(
+                    ChatMessage(
+                        id = "u-1",
+                        role = ChatRole.USER,
+                        text = "Inspect \"escaped\" quote\nand newline",
+                        attachmentUri = "content://media/external/images/42",
+                        timestampMs = 1700000001000L,
+                    ),
+                    ChatMessage(
+                        id = "a-1",
+                        role = ChatRole.ASSISTANT,
+                        text = "[UI Preview — Inference Not Wired] Saved locally.",
+                        thinkingSummary = "Preview only · Thinking setting: Med",
+                        timestampMs = 1700000005000L,
+                    ),
+                ),
+            )
+            store.save(ConversationStoreSnapshot("conv-123", listOf(conv)))
+
+            val reloaded = ConversationStore(storeFile).load()
+            assertEquals("conv-123", reloaded.activeConversationId)
+            assertEquals(1, reloaded.conversations.size)
+            val r = reloaded.conversations.first()
+            assertEquals(ThinkingMode.MEDIUM, r.thinkingMode)
+            assertEquals(0, r.kvCursorPos)
+            assertEquals(2, r.messages.size)
+            assertEquals("content://media/external/images/42", r.messages[0].attachmentUri)
+            assertEquals("Inspect \"escaped\" quote\nand newline", r.messages[0].text)
+        } finally {
             dir.deleteRecursively()
         }
     }

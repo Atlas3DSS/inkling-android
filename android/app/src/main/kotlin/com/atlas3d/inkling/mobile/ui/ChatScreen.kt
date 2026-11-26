@@ -11,7 +11,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -64,7 +63,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -176,7 +174,7 @@ fun ChatScreen(
                     HorizontalDivider(color = AtlasColors.LightGreyDivider)
 
                     Text(
-                        text = "Saved Sessions (KV Resume)",
+                        text = "Saved Chat Transcripts",
                         style = MaterialTheme.typography.labelMedium,
                         color = AtlasColors.TextSecondary,
                     )
@@ -210,8 +208,7 @@ fun ChatScreen(
                                         color = AtlasColors.TextPrimary,
                                     )
                                     Text(
-                                        text = "${conv.messages.size} msgs · Thinking ${conv.thinkingMode.label}" +
-                                            if (conv.kvCursorPos > 0) " · KV ${conv.kvCursorPos} tok" else "",
+                                        text = "${conv.messages.size} msgs · Thinking: ${conv.thinkingMode.label}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = AtlasColors.TextSecondary,
                                     )
@@ -291,12 +288,16 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = AtlasColors.CharcoalDark,
                             )
-                            StatusPill(
-                                text = if (uiState.liveTokensPerSec > 0.0) {
-                                    "${(uiState.liveTokensPerSec * 10.0).roundToInt() / 10.0} tok/s · Offline"
-                                } else {
-                                    "100% On-Device"
+                            val pillLabel = when {
+                                uiState.isInferenceWired && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
+                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · On-Device"
                                 }
+                                uiState.isInferenceWired && uiState.isModelVerifiedReady -> "On-Device Ready"
+                                else -> "UI Preview · Engine Pending"
+                            }
+                            StatusPill(
+                                text = pillLabel,
+                                isPreview = !uiState.isInferenceWired,
                             )
                         }
                     },
@@ -344,16 +345,16 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                uiState.resumedCheckpointBanner?.let { notice ->
+                if (!uiState.isInferenceWired || !uiState.isModelVerifiedReady) {
                     Surface(
-                        color = Color(0xFFE9F3D8),
+                        color = Color(0xFFE5ECEF),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = notice,
+                            text = "Preview shell — local EXL3/vision inference and model KV checkpoints are not wired yet.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = AtlasColors.GreenDark,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                            color = AtlasColors.CharcoalDark,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -385,15 +386,15 @@ fun ChatScreen(
 }
 
 @Composable
-private fun StatusPill(text: String) {
+private fun StatusPill(text: String, isPreview: Boolean) {
     Surface(
-        color = Color(0xFFE9F3D8),
+        color = if (isPreview) Color(0xFFE5ECEF) else Color(0xFFE9F3D8),
         shape = RoundedCornerShape(999.dp),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = AtlasColors.GreenDark,
+            color = if (isPreview) AtlasColors.BlueSteel else AtlasColors.GreenDark,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -418,13 +419,13 @@ private fun EmptyChatPrompt(
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "How can Inkling help offline?",
+            text = "Atlas Inkling Composer",
             style = MaterialTheme.typography.headlineSmall,
             color = AtlasColors.CharcoalDark,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "$hardwareSummary · Snap a photo or type below.",
+            text = "$hardwareSummary · Compose a prompt or attach a photo.",
             style = MaterialTheme.typography.bodyMedium,
             color = AtlasColors.TextSecondary,
         )
@@ -580,7 +581,7 @@ private fun MessageBubble(msg: ChatMessage) {
                     Text(
                         text = msg.thinkingSummary,
                         style = MaterialTheme.typography.labelSmall,
-                        color = AtlasColors.GreenDark,
+                        color = AtlasColors.BlueSteel,
                     )
                 }
                 if (!msg.attachmentUri.isNullOrBlank()) {

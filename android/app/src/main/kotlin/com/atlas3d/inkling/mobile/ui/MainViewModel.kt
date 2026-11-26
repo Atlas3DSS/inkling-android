@@ -21,34 +21,36 @@ import com.atlas3d.inkling.mobile.runtime.InklingNativeBridge
 import com.atlas3d.inkling.mobile.service.InklingInferenceService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
 data class MainUiState(
     val modelAvailability: ModelAvailability = ModelAvailability.NotDownloaded,
     val showOnboarding: Boolean = true,
+    val isPreviewShellMode: Boolean = true,
+    val isInferenceWired: Boolean = false,
     val downloadUrlInput: String = ModelCatalog.PrimaryModel.defaultDownloadUrl,
     val conversations: List<ConversationRecord> = emptyList(),
     val activeConversationId: String = "",
     val composerText: String = "",
     val pendingAttachmentUri: String? = null,
     val isGenerating: Boolean = false,
-    val liveTokensPerSec: Double = 0.0,
-    val hardwareSummary: String = "On-Device · Offline",
-    val resumedCheckpointBanner: String? = null,
+    val liveTokensPerSec: Double? = null,
+    val hardwareSummary: String = "Preview Shell · Engine Pending",
 ) {
     val activeConversation: ConversationRecord?
         get() = conversations.firstOrNull { it.id == activeConversationId } ?: conversations.firstOrNull()
 
     val thinkingMode: ThinkingMode
         get() = activeConversation?.thinkingMode ?: ThinkingMode.LOW
+
+    val isModelVerifiedReady: Boolean
+        get() = modelAvailability is ModelAvailability.Ready
 }
 
 class MainViewModel(
@@ -57,7 +59,6 @@ class MainViewModel(
 ) : ViewModel() {
 
     private val modelsDir = File(appContext.filesDir, "models")
-    private val kvDir = File(appContext.filesDir, "kv_checkpoints")
     private val attachDir = File(appContext.filesDir, "attachments")
     private val store = ConversationStore(File(appContext.filesDir, "conversations_v1.json"))
     private val downloadManager = ModelDownloadManager(
@@ -73,7 +74,6 @@ class MainViewModel(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var downloadJob: Job? = null
-    private var generationJob: Job? = null
 
     init {
         monetizationProvider.initialize()
@@ -83,41 +83,25 @@ class MainViewModel(
     private fun loadInitialState() {
         val initialModelState = downloadManager.inspectInitialState()
         val snap = store.load()
-        val active = snap.conversations.firstOrNull { it.id == snap.activeConversationId }
-            ?: snap.conversations.firstOrNull()
-
-        var resumeNotice: String? = null
-        if (active?.kvCheckpointPath != null) {
-            val verifiedPos = InklingNativeBridge.loadKvCheckpointPos(
-                path = active.kvCheckpointPath,
-                sessionId = active.id,
-                promptSeed = active.id,
-            )
-            if (verifiedPos >= 0) {
-                resumeNotice = "KV checkpoint restored (${verifiedPos} tokens)"
-            } else if (active.kvCursorPos > 0) {
-                resumeNotice = "Session restored (${active.kvCursorPos} tokens)"
-            }
-        }
 
         _uiState.update {
             it.copy(
                 modelAvailability = initialModelState,
                 showOnboarding = initialModelState !is ModelAvailability.Ready,
+                isPreviewShellMode = initialModelState !is ModelAvailability.Ready || !it.isInferenceWired,
                 conversations = snap.conversations,
                 activeConversationId = snap.activeConversationId,
-                resumedCheckpointBanner = resumeNotice,
             )
         }
 
         viewModelScope.launch(Dispatchers.IO) {
             val probeJson = InklingNativeBridge.probeDeviceJson(appContext.cacheDir.absolutePath)
-            val label = when {
-                probeJson.contains("Adreno", ignoreCase = true) -> "Vulkan + KleidiAI · Offline"
-                probeJson.contains("vulkan", ignoreCase = true) -> "Vulkan On-Device · Offline"
-                else -> "ARM64 On-Device · Offline"
+            val probeLabel = when {
+                probeJson.contains("Adreno", ignoreCase = true) -> "Adreno Probe OK · Inference Pending"
+                probeJson.contains("vulkan", ignoreCase = true) -> "Vulkan Probe OK · Inference Pending"
+                else -> "Preview Shell · Engine Pending"
             }
-            _uiState.update { it.copy(hardwareSummary = label) }
+            _uiState.update { it.copy(hardwareSummary = probeLabel) }
         }
     }
 
@@ -133,11 +117,17 @@ class MainViewModel(
         if (downloadJob?.isActive == true) return
         val currentState = downloadManager.inspectInitialState()
         if (currentState is ModelAvailability.Ready) {
-            _uiState.update { it.copy(modelAvailability = currentState, showOnboarding = false) }
+            _uiState.update {
+                it.copy(
+                    modelAvailability = currentState,
+                    showOnboarding = false,
+                    isPreviewShellMode = !it.isInferenceWired,
+                )
+            }
             return
         }
         val url = _uiState.value.downloadUrlInput.trim()
-        InklingInferenceService.updateStatus(appContext, "Downloading Inkling-2-Mini (resumable)...")
+        InklingInferenceService.updateStatus(appContext, "Checking Atlas Inkling model artifact...")
         downloadJob = viewModelScope.launch(Dispatchers.IO) {
             val finalState = downloadManager.downloadOrResume(url) { progress ->
                 _uiState.update { it.copy(modelAvailability = progress) }
@@ -146,6 +136,7 @@ class MainViewModel(
                 it.copy(
                     modelAvailability = finalState,
                     showOnboarding = finalState !is ModelAvailability.Ready,
+                    isPreviewShellMode = finalState !is ModelAvailability.Ready || !it.isInferenceWired,
                 )
             }
             InklingInferenceService.stop(appContext)
@@ -163,20 +154,21 @@ class MainViewModel(
             it.copy(
                 modelAvailability = state,
                 showOnboarding = state !is ModelAvailability.Ready,
+                isPreviewShellMode = state !is ModelAvailability.Ready || !it.isInferenceWired,
             )
         }
     }
 
+    /**
+     * Opens the chat composer explicitly in UI Preview mode without promoting
+     * [MainUiState.modelAvailability] to [ModelAvailability.Ready].
+     */
     fun enterOfflineChatPreview() {
-        val target = downloadManager.targetFile()
-        val state = if (target.isFile && target.length() > 0L) {
-            ModelAvailability.Ready(target, isPreviewMode = false)
-        } else {
-            ModelAvailability.Ready(target, isPreviewMode = true)
-        }
+        val verifiedState = downloadManager.inspectInitialState()
         _uiState.update {
             it.copy(
-                modelAvailability = state,
+                modelAvailability = verifiedState,
+                isPreviewShellMode = true,
                 showOnboarding = false,
             )
         }
@@ -221,14 +213,7 @@ class MainViewModel(
         if (_uiState.value.isGenerating) return
         val list = _uiState.value.conversations
         val chosen = list.firstOrNull { it.id == conversationId } ?: return
-        _uiState.update {
-            it.copy(
-                activeConversationId = chosen.id,
-                resumedCheckpointBanner = chosen.kvCheckpointPath?.let { _ ->
-                    if (chosen.kvCursorPos > 0) "KV checkpoint ready (${chosen.kvCursorPos} tok)" else null
-                },
-            )
-        }
+        _uiState.update { it.copy(activeConversationId = chosen.id) }
         viewModelScope.launch(Dispatchers.IO) {
             store.save(ConversationStoreSnapshot(chosen.id, _uiState.value.conversations))
         }
@@ -244,7 +229,6 @@ class MainViewModel(
                 activeConversationId = fresh.id,
                 composerText = "",
                 pendingAttachmentUri = null,
-                resumedCheckpointBanner = null,
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -264,100 +248,48 @@ class MainViewModel(
         val userMsg = ChatMessage(
             id = "u-$now",
             role = ChatRole.USER,
-            text = prompt.ifEmpty { "Analyze the attached image on-device." },
+            text = prompt.ifEmpty { "Photo attached (preview transcript)." },
             attachmentUri = attachment,
             timestampMs = now,
         )
-        val assistantId = "a-${now + 1}"
-        val placeholderAssistant = ChatMessage(
-            id = assistantId,
+        val previewReply = ChatMessage(
+            id = "a-${now + 1}",
             role = ChatRole.ASSISTANT,
-            text = "",
-            thinkingSummary = if (conv.thinkingMode != ThinkingMode.OFF) {
-                "Thinking: ${conv.thinkingMode.label}"
-            } else null,
+            text = buildHonestPreviewNotice(
+                hasAttachment = attachment != null,
+                thinkingMode = conv.thinkingMode,
+                modelState = state.modelAvailability,
+            ),
+            thinkingSummary = "Preview only · Thinking setting: ${conv.thinkingMode.label}",
             timestampMs = now + 1,
         )
 
         val newTitle = if (conv.messages.isEmpty()) {
-            userMsg.text.take(36).ifBlank { "Image Query" }
+            userMsg.text.take(36).ifBlank { "Preview Transcript" }
         } else {
             conv.title
         }
-        val withUser = conv.copy(
+        val withPreview = conv.copy(
             title = newTitle,
-            updatedAtMs = now,
-            messages = conv.messages + userMsg + placeholderAssistant,
+            updatedAtMs = now + 1,
+            kvCheckpointPath = null,
+            kvCursorPos = 0,
+            messages = conv.messages + userMsg + previewReply,
         )
-        persistConversationUpdate(withUser)
+        persistConversationUpdate(withPreview)
 
         _uiState.update {
             it.copy(
                 composerText = "",
                 pendingAttachmentUri = null,
-                isGenerating = true,
-                liveTokensPerSec = 0.0,
+                isGenerating = false,
+                liveTokensPerSec = null,
             )
-        }
-
-        generationJob = viewModelScope.launch(Dispatchers.IO) {
-            InklingInferenceService.updateStatus(appContext, "Generating on-device response...")
-            val modelReady = state.modelAvailability as? ModelAvailability.Ready
-            val modelLoaded = modelReady != null && !modelReady.isPreviewMode
-
-            val replyText = buildOnDeviceResponse(
-                userText = userMsg.text,
-                hasAttachment = attachment != null,
-                thinkingMode = conv.thinkingMode,
-                modelLoaded = modelLoaded,
-                hardwareSummary = _uiState.value.hardwareSummary,
-            )
-            val tokens = replyText.split(' ')
-            val built = StringBuilder()
-            val t0 = System.nanoTime()
-            var count = 0
-            for (tok in tokens) {
-                if (generationJob?.isCancelled == true) break
-                if (count > 0) built.append(' ')
-                built.append(tok)
-                count++
-                val elapsedSec = ((System.nanoTime() - t0).coerceAtLeast(1_000_000L)) / 1e9
-                val tokPerSec = if (count >= 2) (count / elapsedSec).coerceAtMost(99.9) else 0.0
-                updateAssistantText(conv.id, assistantId, built.toString(), tokPerSec)
-                delay(28L)
-            }
-
-            if (!kvDir.exists()) kvDir.mkdirs()
-            val ckptFile = File(kvDir, "${conv.id}.kv_ckpt_v1")
-            val newCursor = conv.kvCursorPos + count + userMsg.text.split(' ').size
-            val savedNative = InklingNativeBridge.saveKvCheckpoint(
-                path = ckptFile.absolutePath,
-                sessionId = conv.id,
-                promptSeed = conv.id,
-                cursorPos = newCursor,
-                payloadBytes = built.toString().toByteArray(Charsets.UTF_8),
-            )
-            val finalConv = (_uiState.value.conversations.firstOrNull { it.id == conv.id } ?: withUser)
-                .copy(
-                    kvCheckpointPath = if (savedNative) ckptFile.absolutePath else conv.kvCheckpointPath,
-                    kvCursorPos = newCursor,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-            persistConversationUpdate(finalConv)
-            _uiState.update {
-                it.copy(
-                    isGenerating = false,
-                    resumedCheckpointBanner = if (savedNative) "KV checkpoint saved (${newCursor} tok)" else null,
-                )
-            }
-            InklingInferenceService.stop(appContext)
         }
     }
 
     fun stopGeneration() {
-        generationJob?.cancel()
-        generationJob = null
-        _uiState.update { it.copy(isGenerating = false) }
+        _uiState.update { it.copy(isGenerating = false, liveTokensPerSec = null) }
         InklingInferenceService.stop(appContext)
     }
 
@@ -367,25 +299,6 @@ class MainViewModel(
 
     fun restorePurchases() {
         monetizationProvider.restorePurchases()
-    }
-
-    private fun updateAssistantText(
-        conversationId: String,
-        assistantMessageId: String,
-        text: String,
-        tokPerSec: Double,
-    ) {
-        _uiState.update { current ->
-            val updatedConvs = current.conversations.map { conv ->
-                if (conv.id != conversationId) conv
-                else conv.copy(
-                    messages = conv.messages.map { msg ->
-                        if (msg.id == assistantMessageId) msg.copy(text = text) else msg
-                    }
-                )
-            }
-            current.copy(conversations = updatedConvs, liveTokensPerSec = tokPerSec)
-        }
     }
 
     private fun persistConversationUpdate(updated: ConversationRecord) {
@@ -403,32 +316,21 @@ class MainViewModel(
         }
     }
 
-    private fun buildOnDeviceResponse(
-        userText: String,
+    private fun buildHonestPreviewNotice(
         hasAttachment: Boolean,
         thinkingMode: ThinkingMode,
-        modelLoaded: Boolean,
-        hardwareSummary: String,
+        modelState: ModelAvailability,
     ): String {
-        val visionPrefix = if (hasAttachment) {
-            "Image attached to local vision tower (`model.visual.*`). "
-        } else ""
-        val runtimeNote = if (modelLoaded) {
-            "Executed 100% offline on-device ($hardwareSummary) using Inkling-2-Mini EXL3."
-        } else {
-            "Local UI & kv_ckpt_v1 runtime shell active ($hardwareSummary). Place `${ModelCatalog.PrimaryModel.fileName}` in app storage or finish the 9 GB download to run full Inkling-2-Mini weights."
+        val modelDetail = when (modelState) {
+            is ModelAvailability.Ready -> "Verified artifact present (${modelState.verifiedBytes} bytes)"
+            else -> "No pinned/verified Inkling-2-Mini artifact loaded"
         }
-        val modeNote = when (thinkingMode) {
-            ThinkingMode.OFF -> "Direct answer mode (Thinking Off)."
-            ThinkingMode.LOW -> "Concise local reasoning pass (Thinking Low)."
-            ThinkingMode.MEDIUM -> "Extended multi-pass reasoning enabled (Thinking Med)."
-        }
-        return "${visionPrefix}${runtimeNote} ${modeNote} Your request was received cleanly: \"$userText\""
+        val attachDetail = if (hasAttachment) " Photo attachment queued locally for future vision wiring." else ""
+        return "[UI Preview — Inference Not Wired] Local EXL3/vision runtime execution, tok/s timing, and model kv_ckpt_v1 checkpoints are not active in this build ($modelDetail; selected Thinking: ${thinkingMode.label}).$attachDetail Your transcript is saved locally."
     }
 
     override fun onCleared() {
         super.onCleared()
-        generationJob?.cancel()
         downloadJob?.cancel()
         InklingInferenceService.stop(appContext)
         monetizationProvider.shutdown()
