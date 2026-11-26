@@ -24,12 +24,20 @@ import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
 import kotlin.math.roundToInt
 import com.atlas3d.inkling.mobile.monetization.MonetizationProvider
+import com.atlas3d.inkling.mobile.runtime.ArrayRoutingMode
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.ChatWireMessage
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
+import com.atlas3d.inkling.mobile.runtime.FastTalkerCatalog
+import com.atlas3d.inkling.mobile.runtime.FastTalkerCoordinator
+import com.atlas3d.inkling.mobile.runtime.FastTalkerSessionStore
+import com.atlas3d.inkling.mobile.runtime.HomeBrainClient
+import com.atlas3d.inkling.mobile.runtime.HomeBrainConfig
+import com.atlas3d.inkling.mobile.runtime.HomeBrainConfigStore
 import com.atlas3d.inkling.mobile.runtime.InklingNativeBridge
 import com.atlas3d.inkling.mobile.runtime.NativeGenerateResult
 import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
+import com.atlas3d.inkling.mobile.runtime.TinyArrayTools
 import com.atlas3d.inkling.mobile.runtime.WebSearchTool
 import com.atlas3d.inkling.mobile.service.InklingInferenceService
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +59,14 @@ data class MainUiState(
     val showOnboarding: Boolean = true,
     val isPreviewShellMode: Boolean = true,
     val isInferenceWired: Boolean = false,
+    val isFastTalkerReady: Boolean = false,
+    val fastTalkerLabel: String = "",
+    val arrayRoutingMode: ArrayRoutingMode = ArrayRoutingMode.AUTO,
+    val homeBrainUrlInput: String = "",
+    val homeBrainStatus: String = "Not configured (local LAN only)",
+    val homeBrainReachable: Boolean = false,
+    val homeBrainModelId: String = "",
+    val activeTierBadge: String = "On-Device",
     val isModelLoading: Boolean = false,
     val loadStageLabel: String = "",
     val loadProgressFraction: Float = 0f,
@@ -72,7 +88,7 @@ data class MainUiState(
         get() = activeConversation?.thinkingMode ?: ThinkingMode.LOW
 
     val isModelVerifiedReady: Boolean
-        get() = modelAvailability is ModelAvailability.Ready
+        get() = modelAvailability is ModelAvailability.Ready || isFastTalkerReady
 }
 
 class MainViewModel(
@@ -91,6 +107,9 @@ class MainViewModel(
     )
     private val checkpointDetector = LocalCheckpointDetector()
     private val runtimeCoordinator: ChatRuntimeCoordinator = RuntimeSessionStore.getOrCreate()
+    private val fastTalkerCoordinator: FastTalkerCoordinator = FastTalkerSessionStore.getOrCreate()
+    private val homeBrainConfigStore = HomeBrainConfigStore(File(appContext.filesDir, "home_brain_v1.json"))
+    private val homeBrainClient = HomeBrainClient()
     private val webSearchTool = WebSearchTool()
     private val downloadManager = ModelDownloadManager(
         modelsDir = modelsDir,
@@ -133,8 +152,18 @@ class MainViewModel(
         return DeviceMemoryBudget.recommendedExpertCacheMb(totalBytes)
     }
 
+    private fun candidateFastTalkerRoots(): List<File> {
+        val roots = mutableListOf(File(modelsDir, "fast_talker"), modelsDir)
+        appContext.getExternalFilesDir(null)?.let { extRoot ->
+            roots.add(File(extRoot, "models/fast_talker"))
+            roots.add(File(extRoot, "models"))
+        }
+        return roots
+    }
+
     private fun loadInitialState() {
         val snap = store.load()
+        val hbCfg = homeBrainConfigStore.load()
         val cachedReady = RuntimeSessionStore.cachedVerifiedReady
         if (runtimeCoordinator.isSessionReady && cachedReady != null) {
             _uiState.update {
@@ -143,6 +172,11 @@ class MainViewModel(
                     showOnboarding = false,
                     isPreviewShellMode = false,
                     isInferenceWired = true,
+                    isFastTalkerReady = fastTalkerCoordinator.isReady,
+                    fastTalkerLabel = fastTalkerCoordinator.modelLabel,
+                    arrayRoutingMode = hbCfg.routingMode,
+                    homeBrainUrlInput = hbCfg.baseUrl,
+                    activeTierBadge = if (fastTalkerCoordinator.isReady && hbCfg.routingMode != ArrayRoutingMode.INKLING) "Fast 0.8B" else "Inkling",
                     isModelLoading = false,
                     modelLoadError = null,
                     hardwareSummary = RuntimeSessionStore.cachedHardwareSummary ?: it.hardwareSummary,
@@ -150,6 +184,7 @@ class MainViewModel(
                     activeConversationId = snap.activeConversationId,
                 )
             }
+            if (hbCfg.baseUrl.isNotBlank()) testHomeBrainConnectionAsync(hbCfg.baseUrl)
             return
         }
 
@@ -169,6 +204,10 @@ class MainViewModel(
                 showOnboarding = displayAvailability !is ModelAvailability.Ready,
                 isPreviewShellMode = true,
                 isInferenceWired = false,
+                isFastTalkerReady = fastTalkerCoordinator.isReady,
+                fastTalkerLabel = fastTalkerCoordinator.modelLabel,
+                arrayRoutingMode = hbCfg.routingMode,
+                homeBrainUrlInput = hbCfg.baseUrl,
                 isModelLoading = allFilesExactSizePresent,
                 modelLoadError = null,
                 hardwareSummary = if (allFilesExactSizePresent) "Loading local checkpoint..." else it.hardwareSummary,
@@ -219,6 +258,40 @@ class MainViewModel(
                 else -> "CPU"
             }
             val expertCacheMb = resolveExpertCacheMb()
+
+            // Tier 1: Detect & load verified 0.8B Fast Talker (~0.5s) first so the Tiny Array is hot immediately.
+            var fastReady = fastTalkerCoordinator.isReady
+            var fastLabel = fastTalkerCoordinator.modelLabel
+            if (!fastReady && fastTalkerCoordinator.isNativeLoaded) {
+                val detected = FastTalkerCatalog.detectVerified(candidateFastTalkerRoots()) { f ->
+                    InklingNativeBridge.sha256FileHex(f.absolutePath)
+                        ?: ModelDownloadManager.computeSha256Java(f)
+                }
+                if (detected != null) {
+                    val (spec, file) = detected
+                    val openFt = fastTalkerCoordinator.open(file, spec.displayName, maxCtx = 4096, nThreads = 4)
+                    if (openFt.ok) {
+                        fastReady = true
+                        fastLabel = spec.displayName
+                        Log.i("InklingArray", "tier1_fast_talker_ready model=${spec.displayName} file=${file.name}")
+                    } else {
+                        Log.w("InklingArray", "tier1_fast_talker_failed err=${openFt.error}")
+                    }
+                }
+            }
+            if (fastReady) {
+                _uiState.update {
+                    it.copy(
+                        isFastTalkerReady = true,
+                        fastTalkerLabel = fastLabel,
+                        activeTierBadge = if (it.arrayRoutingMode == ArrayRoutingMode.INKLING) "Inkling" else "Fast 0.8B",
+                    )
+                }
+            }
+            val savedHomeUrl = _uiState.value.homeBrainUrlInput
+            if (savedHomeUrl.isNotBlank()) {
+                testHomeBrainConnectionAsync(savedHomeUrl)
+            }
 
             when (val localScan = checkpointDetector.scan(candidateCheckpointRoots())) {
                 is LocalCheckpointResult.Verified -> {
@@ -327,7 +400,8 @@ class MainViewModel(
                             verifiedBytes = localScan.totalWeightBytes,
                             verifiedSha256Hex = localScan.fingerprintSha256Hex,
                         )
-                        val summary = "$backendLabel · ${localScan.exl3Layers}L EXL3 · ${expertCacheMb}M LRU · 4-Slot KV"
+                        val tier1Prefix = if (fastReady) "Array: $fastLabel + " else ""
+                        val summary = "$tier1Prefix$backendLabel · ${localScan.exl3Layers}L EXL3 · ${expertCacheMb}M LRU"
                         RuntimeSessionStore.cachedVerifiedReady = ready
                         RuntimeSessionStore.cachedHardwareSummary = summary
                         _uiState.update {
@@ -336,6 +410,8 @@ class MainViewModel(
                                 showOnboarding = false,
                                 isPreviewShellMode = false,
                                 isInferenceWired = true,
+                                isFastTalkerReady = fastReady,
+                                fastTalkerLabel = fastLabel,
                                 isModelLoading = false,
                                 loadStageLabel = "",
                                 loadProgressFraction = 1f,
@@ -554,6 +630,79 @@ class MainViewModel(
         _uiState.update { it.copy(webSearchEnabled = enabled) }
     }
 
+    fun setArrayRoutingMode(mode: ArrayRoutingMode) {
+        val badge = when (mode) {
+            ArrayRoutingMode.AUTO -> if (_uiState.value.isFastTalkerReady) "Fast 0.8B" else "Inkling"
+            ArrayRoutingMode.FAST_ONLY -> "Fast 0.8B"
+            ArrayRoutingMode.INKLING -> "Inkling"
+            ArrayRoutingMode.HOME_BRAIN -> "Home LAN"
+        }
+        _uiState.update { it.copy(arrayRoutingMode = mode, activeTierBadge = badge) }
+        val url = _uiState.value.homeBrainUrlInput
+        viewModelScope.launch(Dispatchers.IO) {
+            homeBrainConfigStore.save(HomeBrainConfig(baseUrl = url, routingMode = mode))
+        }
+    }
+
+    fun updateHomeBrainUrlInput(url: String) {
+        _uiState.update { it.copy(homeBrainUrlInput = url) }
+    }
+
+    fun saveAndTestHomeBrainUrl() {
+        val raw = _uiState.value.homeBrainUrlInput.trim()
+        val mode = _uiState.value.arrayRoutingMode
+        if (raw.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    homeBrainUrlInput = "",
+                    homeBrainReachable = false,
+                    homeBrainModelId = "",
+                    homeBrainStatus = "Cleared (local LAN disabled)",
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                homeBrainConfigStore.save(HomeBrainConfig(baseUrl = "", routingMode = mode))
+            }
+            return
+        }
+        val norm = homeBrainClient.normalizeBaseUrl(raw)
+        if (!homeBrainClient.isLocalLanUrl(norm)) {
+            _uiState.update {
+                it.copy(
+                    homeBrainReachable = false,
+                    homeBrainStatus = "Blocked: local LAN IP/hostname only (192.168.x.x / 10.x.x.x / .local)",
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(homeBrainUrlInput = norm, homeBrainStatus = "Checking $norm...") }
+        viewModelScope.launch(Dispatchers.IO) {
+            homeBrainConfigStore.save(HomeBrainConfig(baseUrl = norm, routingMode = mode))
+        }
+        testHomeBrainConnectionAsync(norm)
+    }
+
+    private fun testHomeBrainConnectionAsync(url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val h = homeBrainClient.checkHealth(url)
+            _uiState.update {
+                if (h.reachable) {
+                    it.copy(
+                        homeBrainReachable = true,
+                        homeBrainModelId = h.modelId,
+                        homeBrainStatus = "Connected · ${h.modelId} (${"%.0f".format(h.rttMs)} ms LAN)",
+                    )
+                } else {
+                    it.copy(
+                        homeBrainReachable = false,
+                        homeBrainModelId = "",
+                        homeBrainStatus = "Offline (${h.error.take(48)})",
+                    )
+                }
+            }
+        }
+    }
+
     fun selectConversation(conversationId: String) {
         if (_uiState.value.isGenerating) return
         val list = _uiState.value.conversations
@@ -561,6 +710,7 @@ class MainViewModel(
         _uiState.update { it.copy(activeConversationId = chosen.id) }
         viewModelScope.launch(Dispatchers.IO) {
             runtimeCoordinator.resetConversation()
+            fastTalkerCoordinator.resetKv()
             store.save(ConversationStoreSnapshot(chosen.id, _uiState.value.conversations))
         }
     }
@@ -579,6 +729,7 @@ class MainViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             runtimeCoordinator.resetConversation()
+            fastTalkerCoordinator.resetKv()
             store.save(ConversationStoreSnapshot(fresh.id, updatedList))
         }
     }
@@ -612,7 +763,10 @@ class MainViewModel(
             conv.title
         }
 
-        if (!state.isInferenceWired || !runtimeCoordinator.isSessionReady) {
+        val hasAnyLiveRuntime = (state.isInferenceWired && runtimeCoordinator.isSessionReady) ||
+            fastTalkerCoordinator.isReady ||
+            (state.arrayRoutingMode == ArrayRoutingMode.HOME_BRAIN && state.homeBrainUrlInput.isNotBlank())
+        if (!hasAnyLiveRuntime) {
             val previewReply = ChatMessage(
                 id = "a-${now + 1}",
                 role = ChatRole.ASSISTANT,
@@ -643,14 +797,33 @@ class MainViewModel(
             return
         }
 
-        // Real on-device Vulkan + KleidiAI EXL3 streaming generation
+        // 3-Tier Tiny Array execution:
+        //   Tier 1: Qwen3.8/3.5-0.8B Fast Talker (ARM64 KleidiAI, ~63 tok/s, fast native web_search + triage)
+        //   Tier 2: Inkling-2-Mini On-Device (Adreno Vulkan EXL3)
+        //   Tier 3: #872 Local LAN Home Brain (user-configured ingine-serve, zero cloud)
         val assistantMsgId = "a-${now + 1}"
-        val attachmentNote = if (attachment != null) " · Vision encoding not wired (text-only EXL3)" else ""
+        val attachmentNote = if (attachment != null) " · Vision encoding not wired (text-only)" else ""
+        val routingMode = state.arrayRoutingMode
+        val fastAvailable = fastTalkerCoordinator.isReady
+        val inklingAvailable = state.isInferenceWired && runtimeCoordinator.isSessionReady
+        val homeUrl = state.homeBrainUrlInput.trim()
+        val homeAvailable = homeUrl.isNotBlank() && homeBrainClient.isLocalLanUrl(homeUrl)
+        val startWithHome = routingMode == ArrayRoutingMode.HOME_BRAIN && homeAvailable
+        val startWithFast = !startWithHome &&
+            ((routingMode == ArrayRoutingMode.AUTO && fastAvailable) ||
+                (routingMode == ArrayRoutingMode.FAST_ONLY && fastAvailable) ||
+                (!inklingAvailable && fastAvailable))
+        val initialTierBadge = when {
+            startWithHome -> "Home LAN"
+            startWithFast -> "Fast 0.8B"
+            else -> "Inkling"
+        }
+
         val initialReply = ChatMessage(
             id = assistantMsgId,
             role = ChatRole.ASSISTANT,
             text = "",
-            thinkingSummary = "Running on-device (${conv.thinkingMode.label})$attachmentNote",
+            thinkingSummary = "Running on $initialTierBadge (${conv.thinkingMode.label})$attachmentNote",
             timestampMs = now + 1,
         )
         val startedConv = conv.copy(
@@ -666,137 +839,413 @@ class MainViewModel(
                 pendingAttachmentUri = null,
                 isGenerating = true,
                 liveTokensPerSec = null,
+                activeTierBadge = initialTierBadge,
             )
         }
 
         val webEnabled = state.webSearchEnabled
         val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val baseWireMessages = buildList {
-            if (webEnabled) {
-                add(
-                    ChatWireMessage(
-                        role = "system",
-                        content = WebSearchTool.buildSystemPrompt(todayIso),
-                    )
-                )
+        val rawHistoryMessages = (conv.messages + userMsg)
+            .filterNot { it.text.startsWith("[UI Preview") || it.text.startsWith("[Native Inference Error]") }
+            .map { msg ->
+                val role = if (msg.role == ChatRole.USER) "user" else "assistant"
+                ChatWireMessage(role = role, content = msg.text)
             }
-            (conv.messages + userMsg)
-                .filterNot { it.text.startsWith("[UI Preview") || it.text.startsWith("[Native Inference Error]") }
-                .forEach { msg ->
-                    val role = if (msg.role == ChatRole.USER) "user" else "assistant"
-                    add(ChatWireMessage(role = role, content = msg.text))
-                }
-        }
-        val toolsJson = if (webEnabled) WebSearchTool.TOOLS_SCHEMA_JSON else ""
         val maxNewTokens = (conv.thinkingMode.maxReasoningTokens + 512).coerceIn(128, 2048)
         val ckptFile = conv.kvCheckpointPath?.let(::File) ?: File(ckptDir, "${conv.id}.ingckpt")
 
-        InklingInferenceService.updateStatus(appContext, "Generating response on-device...")
+        InklingInferenceService.updateStatus(appContext, "Generating on $initialTierBadge...")
         generationJob = viewModelScope.launch(Dispatchers.IO) {
             val contentBuf = StringBuilder()
             val reasoningBuf = StringBuilder()
             val searchedQueries = mutableListOf<String>()
-            val turnMessages = baseWireMessages.toMutableList()
+            val webContextNotes = mutableListOf<String>()
             var lastLiveTokS = 0.0
             var totalGeneratedTokens = 0
             var firstRoundReusedKv = 0
+            var finalTierTrail = initialTierBadge
+            var finalHomeTtftMs: Double? = null
             var lastRoundRes = NativeGenerateResult()
-            val maxToolRounds = if (webEnabled) 2 else 1
+            var escalateTarget: String? = null
+            var escalateReason = ""
 
-            for (round in 1..maxToolRounds) {
-                if (cancelRequested.get()) {
-                    lastRoundRes = lastRoundRes.copy(finishReason = "canceled")
-                    break
-                }
-                contentBuf.setLength(0)
-                val roundRes = runCatching {
-                    runtimeCoordinator.generateChatStreamingWithTools(
-                        messages = turnMessages,
-                        toolsJson = toolsJson,
-                        thinkingMode = conv.thinkingMode,
-                        maxNewTokens = maxNewTokens,
-                        temperature = 0.0f,
-                        kvCkptFile = ckptFile,
-                        shouldCancel = cancelRequested::get,
-                    ) { reasoningDelta, contentDelta, liveTokS ->
-                        if (reasoningDelta.isNotEmpty()) reasoningBuf.append(reasoningDelta)
-                        if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
-                        if (liveTokS > 0.0) lastLiveTokS = liveTokS
-
-                        val liveSummary = buildLiveThinkingSummary(
-                            mode = conv.thinkingMode,
-                            reasoningText = reasoningBuf.toString(),
-                            attachmentNote = attachmentNote,
-                        )
-                        updateStreamingMessage(
-                            conversationId = conv.id,
-                            messageId = assistantMsgId,
-                            text = contentBuf.toString(),
-                            thinkingSummary = liveSummary,
-                            liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
-                        )
-                    }
-                }.getOrElse { ex ->
-                    NativeGenerateResult(
-                        finishReason = "error",
-                        error = ex.message ?: "Native inference exception",
-                    )
-                }
-
-                lastRoundRes = roundRes
-                totalGeneratedTokens += roundRes.generatedTokens
-                if (round == 1) firstRoundReusedKv = roundRes.reusedKvTokens
-
-                if (roundRes.error.isNotBlank() || cancelRequested.get() || roundRes.toolCalls.isEmpty() || round >= maxToolRounds) {
-                    break
-                }
-
-                // Model invoked native host tool(s): execute locally on device and resume with tool result.
-                turnMessages.add(
-                    ChatWireMessage(
-                        role = "assistant",
-                        content = contentBuf.toString().takeIf { it.isNotEmpty() },
-                        toolCalls = roundRes.toolCalls,
-                    )
+            // ---- TIER 1: 0.8B Fast Talker (handles instant chat, fast web_search, and escalation triage) ----
+            if (startWithFast) {
+                val allowEscalateInkling = (routingMode == ArrayRoutingMode.AUTO) && inklingAvailable
+                val allowEscalateHome = (routingMode == ArrayRoutingMode.AUTO) && homeAvailable
+                val ftToolsJson = TinyArrayTools.buildToolsSchemaJson(
+                    webSearchEnabled = webEnabled,
+                    inklingAvailable = allowEscalateInkling,
+                    homeBrainAvailable = allowEscalateHome,
                 )
-                for (tc in roundRes.toolCalls) {
-                    if (cancelRequested.get()) break
-                    if (tc.name == WebSearchTool.TOOL_NAME) {
-                        val query = WebSearchTool.extractQueryFromArguments(tc.argumentsJson)
-                            .ifBlank { userMsg.text.trim().take(160) }
-                        searchedQueries.add(query)
-                        Log.i("InklingWebSearch", "tool_invoke id=${tc.id} query=\"$query\" args=${tc.argumentsJson}")
-                        updateStreamingMessage(
-                            conversationId = conv.id,
-                            messageId = assistantMsgId,
-                            text = "",
-                            thinkingSummary = "Searching web: \"$query\"...",
-                            liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
-                        )
-                        val sr = webSearchTool.search(query)
-                        Log.i(
-                            "InklingWebSearch",
-                            "tool_result ok=${sr.ok} items=${sr.items.size} chars=${sr.formattedForModel.length} err=${sr.error}",
-                        )
-                        turnMessages.add(
-                            ChatWireMessage(
-                                role = "tool",
-                                name = tc.name,
-                                toolCallId = tc.id,
-                                content = sr.formattedForModel,
+                val ftSysPrompt = TinyArrayTools.buildFastTalkerSystemPrompt(
+                    localDateIso = todayIso,
+                    webSearchEnabled = webEnabled,
+                    inklingAvailable = allowEscalateInkling,
+                    homeBrainAvailable = allowEscalateHome,
+                )
+                val ftMessages = mutableListOf(ChatWireMessage(role = "system", content = ftSysPrompt))
+                ftMessages.addAll(rawHistoryMessages)
+
+                val ftMaxRounds = if (webEnabled || allowEscalateInkling || allowEscalateHome) 2 else 1
+
+                for (round in 1..ftMaxRounds) {
+                    if (cancelRequested.get()) {
+                        lastRoundRes = lastRoundRes.copy(finishReason = "canceled")
+                        break
+                    }
+                    // Round 1 with tools uses an 80-token reasoning budget at Off (~1.5s on 0.8B)
+                    // so the tiny 0.8B reliably decides web_search / escalation without rambling;
+                    // Round 2 (synthesizing live web results) uses a 64-token budget at Off (~1.1s)
+                    // so the 0.8B reads the retrieved snippets accurately without conflating headlines.
+                    val roundHasTools = (round == 1 && ftToolsJson.isNotEmpty())
+                    val roundIsToolSynthesis = (round > 1)
+                    val roundEnableThinking = if (roundHasTools || roundIsToolSynthesis) true else (conv.thinkingMode != ThinkingMode.OFF)
+                    val roundReasoningBudget = when {
+                        !roundEnableThinking -> 0
+                        conv.thinkingMode == ThinkingMode.OFF && roundIsToolSynthesis -> 64
+                        conv.thinkingMode == ThinkingMode.OFF -> 80
+                        conv.thinkingMode == ThinkingMode.LOW -> 192
+                        else -> 384
+                    }
+                    contentBuf.setLength(0)
+                    val roundRes = runCatching {
+                        fastTalkerCoordinator.generateChatStreamingWithTools(
+                            messages = ftMessages,
+                            toolsJson = if (round == 1) ftToolsJson else "",
+                            enableThinking = roundEnableThinking,
+                            reasoningBudgetTokens = roundReasoningBudget,
+                            maxNewTokens = maxNewTokens.coerceAtMost(768),
+                            temperature = 0.0f,
+                            shouldCancel = cancelRequested::get,
+                        ) { reasoningDelta, contentDelta, liveTokS ->
+                            if (reasoningDelta.isNotEmpty() && conv.thinkingMode != ThinkingMode.OFF) {
+                                reasoningBuf.append(reasoningDelta)
+                            }
+                            if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
+                            if (liveTokS > 0.0) lastLiveTokS = liveTokS
+                            val statusText = if (contentBuf.isEmpty() && roundHasTools && conv.thinkingMode == ThinkingMode.OFF) {
+                                "Fast 0.8B · Routing..."
+                            } else {
+                                "Fast 0.8B · ${buildLiveThinkingSummary(conv.thinkingMode, reasoningBuf.toString(), attachmentNote)}"
+                            }
+                            updateStreamingMessage(
+                                conversationId = conv.id,
+                                messageId = assistantMsgId,
+                                text = contentBuf.toString(),
+                                thinkingSummary = statusText,
+                                liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
                             )
+                        }
+                    }.getOrElse { ex ->
+                        NativeGenerateResult(finishReason = "error", error = ex.message ?: "Fast Talker error")
+                    }
+
+                    lastRoundRes = roundRes
+                    totalGeneratedTokens += roundRes.generatedTokens
+                    if (round == 1) firstRoundReusedKv = roundRes.reusedKvTokens
+
+                    if (roundRes.error.isNotBlank() || cancelRequested.get() || roundRes.toolCalls.isEmpty()) {
+                        break
+                    }
+
+                    val escHome = roundRes.toolCalls.firstOrNull { it.name == TinyArrayTools.TOOL_ESCALATE_HOME_BRAIN }
+                    val escInk = roundRes.toolCalls.firstOrNull { it.name == TinyArrayTools.TOOL_ESCALATE_INKLING }
+                    if (escHome != null && homeAvailable) {
+                        escalateTarget = "home"
+                        escalateReason = TinyArrayTools.extractReasonFromArguments(escHome.argumentsJson)
+                        Log.i("InklingArray", "escalate tier1->tier3 reason=\"$escalateReason\"")
+                        break
+                    }
+                    if (escInk != null && inklingAvailable) {
+                        escalateTarget = "inkling"
+                        escalateReason = TinyArrayTools.extractReasonFromArguments(escInk.argumentsJson)
+                        Log.i("InklingArray", "escalate tier1->tier2 reason=\"$escalateReason\"")
+                        break
+                    }
+
+                    if (round >= ftMaxRounds) break
+
+                    ftMessages.add(
+                        ChatWireMessage(
+                            role = "assistant",
+                            content = contentBuf.toString().takeIf { it.isNotEmpty() },
+                            toolCalls = roundRes.toolCalls,
                         )
-                    } else {
-                        Log.w("InklingWebSearch", "unsupported_tool name=${tc.name}")
-                        turnMessages.add(
-                            ChatWireMessage(
-                                role = "tool",
-                                name = tc.name,
-                                toolCallId = tc.id,
-                                content = "Tool '${tc.name}' is not available on this host. Only '${WebSearchTool.TOOL_NAME}' is supported.",
+                    )
+                    for (tc in roundRes.toolCalls) {
+                        if (cancelRequested.get()) break
+                        if (tc.name == WebSearchTool.TOOL_NAME) {
+                            val query = WebSearchTool.extractQueryFromArguments(tc.argumentsJson)
+                                .ifBlank { userMsg.text.trim().take(160) }
+                            searchedQueries.add(query)
+                            Log.i("InklingWebSearch", "fast_tool_invoke id=${tc.id} query=\"$query\"")
+                            updateStreamingMessage(
+                                conversationId = conv.id,
+                                messageId = assistantMsgId,
+                                text = "",
+                                thinkingSummary = "Fast 0.8B · Searching web: \"$query\"...",
+                                liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
                             )
+                            val sr = webSearchTool.search(query)
+                            Log.i("InklingWebSearch", "fast_tool_result ok=${sr.ok} items=${sr.items.size} chars=${sr.formattedForModel.length} err=${sr.error}")
+                            webContextNotes.add(sr.formattedForModel)
+                            ftMessages.add(
+                                ChatWireMessage(
+                                    role = "tool",
+                                    name = tc.name,
+                                    toolCallId = tc.id,
+                                    content = sr.formattedForModel,
+                                )
+                            )
+                        } else {
+                            ftMessages.add(
+                                ChatWireMessage(
+                                    role = "tool",
+                                    name = tc.name,
+                                    toolCallId = tc.id,
+                                    content = "Tool '${tc.name}' unavailable.",
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Helper to execute Tier 3 (#872 Home Brain Local LAN server) with optional fallback to Tier 2.
+            suspend fun runTier3HomeBrain(trailPrefix: String, fallbackToInkling: Boolean): Boolean {
+                finalTierTrail = if (trailPrefix.isNotBlank()) "$trailPrefix -> Home LAN" else "Home LAN"
+                _uiState.update { it.copy(activeTierBadge = "Home LAN") }
+                contentBuf.setLength(0)
+                reasoningBuf.setLength(0)
+                updateStreamingMessage(
+                    conversationId = conv.id,
+                    messageId = assistantMsgId,
+                    text = "",
+                    thinkingSummary = if (escalateReason.isNotBlank()) "Escalating to Home Brain LAN ($escalateReason)..." else "Streaming from Home Brain LAN...",
+                    liveTokPerSec = null,
+                )
+                val hbMessages = buildList {
+                    if (webContextNotes.isNotEmpty()) {
+                        add(ChatWireMessage(role = "system", content = "Today is $todayIso. Grounded web context:\n${webContextNotes.joinToString("\n")}"))
+                    }
+                    addAll(rawHistoryMessages)
+                }
+                val hbRes = homeBrainClient.streamChat(
+                    rawBaseUrl = homeUrl,
+                    messages = hbMessages,
+                    thinkingMode = conv.thinkingMode,
+                    modelIdHint = state.homeBrainModelId,
+                    maxTokens = maxNewTokens,
+                    shouldCancel = cancelRequested::get,
+                ) { rDelta, cDelta, liveTokS ->
+                    if (rDelta.isNotEmpty()) reasoningBuf.append(rDelta)
+                    if (cDelta.isNotEmpty()) contentBuf.append(cDelta)
+                    if (liveTokS > 0.0) lastLiveTokS = liveTokS
+                    updateStreamingMessage(
+                        conversationId = conv.id,
+                        messageId = assistantMsgId,
+                        text = contentBuf.toString(),
+                        thinkingSummary = "$finalTierTrail · ${buildLiveThinkingSummary(conv.thinkingMode, reasoningBuf.toString(), attachmentNote)}",
+                        liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                    )
+                }
+                if (hbRes.ok) {
+                    Log.i("InklingArray", "tier3_home_done trail=\"$finalTierTrail\" model=${hbRes.modelId} tok=${hbRes.completionTokens} ttft_ms=${"%.1f".format(hbRes.firstTokenTtftMs)} tok_s=${"%.1f".format(hbRes.achievedTokPerSec)}")
+                    finalHomeTtftMs = hbRes.firstTokenTtftMs
+                    totalGeneratedTokens += hbRes.completionTokens
+                    firstRoundReusedKv = hbRes.cachedPromptTokens
+                    lastRoundRes = NativeGenerateResult(
+                        promptTokens = hbRes.promptTokens,
+                        reusedKvTokens = hbRes.cachedPromptTokens,
+                        generatedTokens = hbRes.completionTokens,
+                        decodeTokPerSec = hbRes.achievedTokPerSec,
+                        finishReason = hbRes.finishReason,
+                        backend = "home-brain-lan",
+                        device = hbRes.modelId,
+                    )
+                    return true
+                }
+                if (fallbackToInkling && inklingAvailable && !cancelRequested.get()) {
+                    Log.w("InklingArray", "tier3_home_failed fallback=tier2 err=${hbRes.error}")
+                    escalateTarget = "inkling"
+                    escalateReason = "Home LAN unreachable"
+                    return false
+                }
+                lastRoundRes = NativeGenerateResult(finishReason = "error", error = hbRes.error)
+                return false
+            }
+
+            var ranInkling = false
+
+            // Direct Home Brain mode (or Tier 1 direct escalation to Tier 3)
+            if (!cancelRequested.get() && (startWithHome || escalateTarget == "home")) {
+                runTier3HomeBrain(
+                    trailPrefix = if (startWithFast) "Fast 0.8B" else "",
+                    fallbackToInkling = true,
+                )
+            }
+
+            // ---- TIER 2: On-Device Inkling-2-Mini (direct, escalated from Tier 1, or Home LAN offline fallback) ----
+            val runInkling = !cancelRequested.get() &&
+                inklingAvailable &&
+                ((!startWithFast && !startWithHome) || escalateTarget == "inkling")
+            if (runInkling) {
+                ranInkling = true
+                finalTierTrail = if (startWithFast) "Fast 0.8B -> Inkling" else "Inkling"
+                _uiState.update { it.copy(activeTierBadge = "Inkling") }
+                contentBuf.setLength(0)
+                reasoningBuf.setLength(0)
+                if (startWithFast) {
+                    updateStreamingMessage(
+                        conversationId = conv.id,
+                        messageId = assistantMsgId,
+                        text = "",
+                        thinkingSummary = if (escalateReason.isNotBlank()) "Escalating to Inkling-2-Mini ($escalateReason)..." else "Handing off to Inkling-2-Mini...",
+                        liveTokPerSec = null,
+                    )
+                }
+                // When Tier 1 Fast Talker already triaged the prompt and explicitly escalated to Tier 2,
+                // omit redundant `web_search` tool boilerplate on Tier 2 so Inkling runs lean (~30 prompt tok)
+                // and honors Thinking=Off directly without unlocking tool-thinking overhead.
+                val allowTier2Web = !startWithFast && webEnabled && webContextNotes.isEmpty()
+                val allowTier2EscalateHome = (routingMode == ArrayRoutingMode.AUTO) && homeAvailable && (escalateReason != "Home LAN unreachable")
+                val tier2ToolsJson = TinyArrayTools.buildToolsSchemaJson(
+                    webSearchEnabled = allowTier2Web,
+                    inklingAvailable = false,
+                    homeBrainAvailable = allowTier2EscalateHome,
+                )
+                val baseWireMessages = buildList {
+                    if (allowTier2Web || webContextNotes.isNotEmpty() || allowTier2EscalateHome) {
+                        val sysText = buildString {
+                            if (allowTier2Web) {
+                                append(WebSearchTool.buildSystemPrompt(todayIso))
+                            } else {
+                                append("Today is ").append(todayIso).append(".")
+                            }
+                            if (allowTier2EscalateHome) {
+                                append(" If the task needs heavy server-class compute or the user asks for the home server, call `")
+                                append(TinyArrayTools.TOOL_ESCALATE_HOME_BRAIN)
+                                append("`.")
+                            }
+                            if (webContextNotes.isNotEmpty()) {
+                                append("\nPrior search results:\n").append(webContextNotes.joinToString("\n"))
+                            }
+                        }
+                        add(ChatWireMessage(role = "system", content = sysText))
+                    }
+                    addAll(rawHistoryMessages)
+                }
+                val turnMessages = baseWireMessages.toMutableList()
+                val maxToolRounds = if (tier2ToolsJson.isNotEmpty()) 2 else 1
+                var tier2EscalatedToHome = false
+
+                for (round in 1..maxToolRounds) {
+                    if (cancelRequested.get()) {
+                        lastRoundRes = lastRoundRes.copy(finishReason = "canceled")
+                        break
+                    }
+                    contentBuf.setLength(0)
+                    val roundRes = runCatching {
+                        runtimeCoordinator.generateChatStreamingWithTools(
+                            messages = turnMessages,
+                            toolsJson = if (round == 1) tier2ToolsJson else "",
+                            thinkingMode = conv.thinkingMode,
+                            maxNewTokens = maxNewTokens,
+                            temperature = 0.0f,
+                            kvCkptFile = ckptFile,
+                            shouldCancel = cancelRequested::get,
+                        ) { reasoningDelta, contentDelta, liveTokS ->
+                            if (reasoningDelta.isNotEmpty()) reasoningBuf.append(reasoningDelta)
+                            if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
+                            if (liveTokS > 0.0) lastLiveTokS = liveTokS
+                            updateStreamingMessage(
+                                conversationId = conv.id,
+                                messageId = assistantMsgId,
+                                text = contentBuf.toString(),
+                                thinkingSummary = "$finalTierTrail · ${buildLiveThinkingSummary(conv.thinkingMode, reasoningBuf.toString(), attachmentNote)}",
+                                liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                            )
+                        }
+                    }.getOrElse { ex ->
+                        NativeGenerateResult(
+                            finishReason = "error",
+                            error = ex.message ?: "Native inference exception",
                         )
                     }
+
+                    lastRoundRes = roundRes
+                    totalGeneratedTokens += roundRes.generatedTokens
+                    if (round == 1) firstRoundReusedKv = roundRes.reusedKvTokens
+
+                    if (roundRes.error.isNotBlank() || cancelRequested.get() || roundRes.toolCalls.isEmpty()) {
+                        break
+                    }
+
+                    val escHome = roundRes.toolCalls.firstOrNull { it.name == TinyArrayTools.TOOL_ESCALATE_HOME_BRAIN }
+                    if (escHome != null && allowTier2EscalateHome) {
+                        escalateReason = TinyArrayTools.extractReasonFromArguments(escHome.argumentsJson)
+                        Log.i("InklingArray", "escalate tier2->tier3 reason=\"$escalateReason\"")
+                        tier2EscalatedToHome = true
+                        break
+                    }
+
+                    if (round >= maxToolRounds) break
+
+                    turnMessages.add(
+                        ChatWireMessage(
+                            role = "assistant",
+                            content = contentBuf.toString().takeIf { it.isNotEmpty() },
+                            toolCalls = roundRes.toolCalls,
+                        )
+                    )
+                    for (tc in roundRes.toolCalls) {
+                        if (cancelRequested.get()) break
+                        if (tc.name == WebSearchTool.TOOL_NAME) {
+                            val query = WebSearchTool.extractQueryFromArguments(tc.argumentsJson)
+                                .ifBlank { userMsg.text.trim().take(160) }
+                            searchedQueries.add(query)
+                            Log.i("InklingWebSearch", "tool_invoke id=${tc.id} query=\"$query\" args=${tc.argumentsJson}")
+                            updateStreamingMessage(
+                                conversationId = conv.id,
+                                messageId = assistantMsgId,
+                                text = "",
+                                thinkingSummary = "Searching web: \"$query\"...",
+                                liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                            )
+                            val sr = webSearchTool.search(query)
+                            Log.i(
+                                "InklingWebSearch",
+                                "tool_result ok=${sr.ok} items=${sr.items.size} chars=${sr.formattedForModel.length} err=${sr.error}",
+                            )
+                            webContextNotes.add(sr.formattedForModel)
+                            turnMessages.add(
+                                ChatWireMessage(
+                                    role = "tool",
+                                    name = tc.name,
+                                    toolCallId = tc.id,
+                                    content = sr.formattedForModel,
+                                )
+                            )
+                        } else {
+                            turnMessages.add(
+                                ChatWireMessage(
+                                    role = "tool",
+                                    name = tc.name,
+                                    toolCallId = tc.id,
+                                    content = "Tool '${tc.name}' is not available on this host.",
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // True 3-tier cascade: Tier 1 (0.8B) -> Tier 2 (Inkling) -> Tier 3 (#872 Home Brain LAN)
+                if (tier2EscalatedToHome && !cancelRequested.get()) {
+                    runTier3HomeBrain(
+                        trailPrefix = finalTierTrail,
+                        fallbackToInkling = false,
+                    )
                 }
             }
 
@@ -821,12 +1270,16 @@ class MainViewModel(
             } else {
                 val rSnippet = reasoningBuf.toString().trim().replace('\n', ' ').takeLast(96)
                 val rPart = if (rSnippet.isNotEmpty()) " · $rSnippet" else ""
-                val kvTag = if (res.kvLastFull) "4-slot KV" else "8-slot KV"
+                val kvTag = when {
+                    finalHomeTtftMs != null -> "TTFT ${"%.0f".format(finalHomeTtftMs)} ms"
+                    ranInkling -> if (res.kvLastFull) "4-slot KV" else "8-slot KV"
+                    else -> "RAM-resident"
+                }
                 val webPart = if (searchedQueries.isNotEmpty()) {
                     " · Web: \"${searchedQueries.joinToString("; ").take(64)}\""
                 } else ""
                 val reportTokens = if (totalGeneratedTokens > 0) totalGeneratedTokens else res.generatedTokens
-                "${conv.thinkingMode.label} · $reportTokens tok · reused $firstRoundReusedKv · $kvTag$webPart$attachmentNote$rPart"
+                "$finalTierTrail · ${conv.thinkingMode.label} · $reportTokens tok · reused $firstRoundReusedKv · $kvTag$webPart$attachmentNote$rPart"
             }
 
             val savedCkptPath = if (!hasError && res.checkpointSaved && res.kvCursorPos > 0) {
@@ -902,6 +1355,7 @@ class MainViewModel(
     fun stopGeneration() {
         if (!_uiState.value.isGenerating) return
         cancelRequested.set(true)
+        fastTalkerCoordinator.cancel()
         runtimeCoordinator.cancelGeneration()
         // The finishing request releases the foreground service and allows the next Send.
     }
@@ -951,6 +1405,7 @@ class MainViewModel(
         generationJob?.cancel()
         // Keep the loaded PortableEngine session alive in RuntimeSessionStore across Back + warm relaunch
         // in the same process; only cancel any active generation turn and stop the foreground service.
+        fastTalkerCoordinator.cancel()
         runtimeCoordinator.cancelGeneration()
         InklingInferenceService.stop(appContext)
         monetizationProvider.shutdown()

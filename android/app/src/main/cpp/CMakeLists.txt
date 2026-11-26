@@ -47,3 +47,43 @@ target_compile_options(inkling_app_jni PRIVATE
 target_link_options(inkling_app_jni PRIVATE
   "-Wl,-z,max-page-size=16384"
 )
+
+# Tier 1 Fast Talker JNI library (`libfast_talker_jni.so`): links prebuilt ARM64 KleidiAI
+# llama.cpp static archives in complete symbol isolation from `libinkling_app_jni.so`.
+set(LLAMA_FASTTALKER_SRC_DIR
+    "${CMAKE_CURRENT_LIST_DIR}/../../../../../../llama.cpp-inkling2-mini"
+    CACHE PATH "Path to llama.cpp-inkling2-mini source")
+set(LLAMA_FASTTALKER_BUILD_DIR
+    "${LLAMA_FASTTALKER_SRC_DIR}/build-android-arm64-fasttalker"
+    CACHE PATH "Path to ARM64 KleidiAI llama.cpp static build")
+
+if(EXISTS "${LLAMA_FASTTALKER_BUILD_DIR}/src/libllama.a")
+  add_library(fast_talker_jni SHARED
+    fast_talker_jni.cpp
+  )
+  target_include_directories(fast_talker_jni SYSTEM PRIVATE
+    "${LLAMA_FASTTALKER_SRC_DIR}/include"
+    "${LLAMA_FASTTALKER_SRC_DIR}/ggml/include"
+    "${LLAMA_FASTTALKER_SRC_DIR}/common"
+  )
+  target_link_libraries(fast_talker_jni PRIVATE
+    "${LLAMA_FASTTALKER_BUILD_DIR}/common/libllama-common.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/common/libllama-common-base.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/src/libllama.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/ggml/src/libggml.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/ggml/src/libggml-cpu.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/ggml/src/libggml-base.a"
+    "${LLAMA_FASTTALKER_BUILD_DIR}/_deps/kleidiai-build/libkleidiai.a"
+    android
+    log
+    m
+  )
+  target_compile_options(fast_talker_jni PRIVATE
+    -O3 -fvisibility=hidden -Wall -Wextra
+  )
+  target_link_options(fast_talker_jni PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--gc-sections"
+    "-Wl,--exclude-libs,ALL"
+  )
+endif()

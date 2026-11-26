@@ -80,6 +80,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +92,7 @@ import com.atlas3d.inkling.mobile.data.ChatMessage
 import com.atlas3d.inkling.mobile.data.ChatRole
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.monetization.MonetizationProvider
+import com.atlas3d.inkling.mobile.runtime.ArrayRoutingMode
 import com.atlas3d.inkling.mobile.theme.AtlasColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -107,6 +110,9 @@ fun ChatScreen(
     onClearAttachment: () -> Unit,
     onThinkingChange: (ThinkingMode) -> Unit,
     onToggleWebSearch: (Boolean) -> Unit,
+    onArrayModeChange: (ArrayRoutingMode) -> Unit,
+    onHomeBrainUrlChange: (String) -> Unit,
+    onSaveAndTestHomeBrain: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
     onOpenModelSetup: () -> Unit,
@@ -118,6 +124,8 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val context = LocalContext.current
     val activity = context as? Activity
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val adsRemoved by monetizationProvider.adsRemoved.collectAsState()
     val priceLabel by monetizationProvider.upgradePriceLabel.collectAsState()
@@ -152,6 +160,7 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -186,6 +195,79 @@ fun ChatScreen(
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("New Conversation", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    HorizontalDivider(color = AtlasColors.LightGreyDivider)
+
+                    // 3-Tier Tiny Array controls placed at top so always visible even with IME open
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "3-Tier Tiny Array",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AtlasColors.CharcoalDark,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            ArrayRoutingMode.entries.forEach { mode ->
+                                val active = uiState.arrayRoutingMode == mode
+                                Surface(
+                                    color = if (active) AtlasColors.LimePrimary else AtlasColors.CardWhite,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = if (!active) BorderStroke(1.dp, AtlasColors.LightGreyDivider) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onArrayModeChange(mode) },
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) AtlasColors.CharcoalDark else AtlasColors.TextSecondary,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                        val t1Text = if (uiState.isFastTalkerReady) "T1: ${uiState.fastTalkerLabel}" else "T1: Fast 0.8B not staged"
+                        val t2Text = if (uiState.isInferenceWired) "T2: Inkling-2-Mini Ready" else "T2: Inkling not loaded"
+                        Text(
+                            text = "$t1Text · $t2Text",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AtlasColors.TextSecondary,
+                            maxLines = 2,
+                        )
+                        OutlinedTextField(
+                            value = uiState.homeBrainUrlInput,
+                            onValueChange = onHomeBrainUrlChange,
+                            placeholder = {
+                                Text("Home Brain LAN (e.g. 192.168.86.28:8080)", style = MaterialTheme.typography.labelSmall)
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = uiState.homeBrainStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.homeBrainReachable) AtlasColors.GreenDark else AtlasColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onSaveAndTestHomeBrain) {
+                                Text("Test LAN", style = MaterialTheme.typography.labelSmall, color = AtlasColors.BlueSteel)
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = AtlasColors.LightGreyDivider)
@@ -286,7 +368,11 @@ fun ChatScreen(
                         titleContentColor = AtlasColors.TextPrimary,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        IconButton(onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            scope.launch { drawerState.open() }
+                        }) {
                             Icon(Icons.Outlined.Menu, contentDescription = "Conversations")
                         }
                     },
@@ -304,20 +390,22 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = AtlasColors.CharcoalDark,
                             )
+                            val tierTag = uiState.activeTierBadge.ifBlank { "On-Device" }
+                            val hasLiveModel = uiState.isInferenceWired || uiState.isFastTalkerReady
                             val pillLabel = when {
-                                uiState.isInferenceWired && uiState.isGenerating && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
-                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · On-Device"
+                                hasLiveModel && uiState.isGenerating && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
+                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · $tierTag"
                                 }
-                                uiState.isInferenceWired && uiState.isGenerating -> "Thinking · On-Device"
-                                uiState.isInferenceWired && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
-                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · On-Device"
+                                hasLiveModel && uiState.isGenerating -> "Thinking · $tierTag"
+                                hasLiveModel && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
+                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · $tierTag"
                                 }
-                                uiState.isInferenceWired && uiState.isModelVerifiedReady -> "On-Device Ready"
+                                hasLiveModel && uiState.isModelVerifiedReady -> "$tierTag Ready"
                                 else -> "UI Preview · Engine Pending"
                             }
                             StatusPill(
                                 text = pillLabel,
-                                isPreview = !uiState.isInferenceWired || !uiState.isModelVerifiedReady,
+                                isPreview = !hasLiveModel || !uiState.isModelVerifiedReady,
                             )
                         }
                     },
@@ -339,9 +427,15 @@ fun ChatScreen(
                     ThinkingAndAttachmentRow(
                         thinkingMode = uiState.thinkingMode,
                         webSearchEnabled = uiState.webSearchEnabled,
+                        arrayRoutingMode = uiState.arrayRoutingMode,
                         pendingAttachmentUri = uiState.pendingAttachmentUri,
                         onThinkingChange = onThinkingChange,
                         onToggleWebSearch = onToggleWebSearch,
+                        onCycleArrayMode = {
+                            val entries = ArrayRoutingMode.entries
+                            val next = entries[(entries.indexOf(uiState.arrayRoutingMode) + 1) % entries.size]
+                            onArrayModeChange(next)
+                        },
                         onClearAttachment = onClearAttachment,
                     )
                     ComposerBar(
@@ -367,7 +461,7 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (!uiState.isInferenceWired || !uiState.isModelVerifiedReady) {
+                if ((!uiState.isInferenceWired && !uiState.isFastTalkerReady) || !uiState.isModelVerifiedReady) {
                     Surface(
                         color = Color(0xFFE5ECEF),
                         modifier = Modifier.fillMaxWidth(),
@@ -542,9 +636,11 @@ private fun EmptyChatPrompt(
 private fun ThinkingAndAttachmentRow(
     thinkingMode: ThinkingMode,
     webSearchEnabled: Boolean,
+    arrayRoutingMode: ArrayRoutingMode,
     pendingAttachmentUri: String?,
     onThinkingChange: (ThinkingMode) -> Unit,
     onToggleWebSearch: (Boolean) -> Unit,
+    onCycleArrayMode: () -> Unit,
     onClearAttachment: () -> Unit,
 ) {
     Row(
@@ -555,12 +651,12 @@ private fun ThinkingAndAttachmentRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Thinking",
-                style = MaterialTheme.typography.labelMedium,
+                text = "Think",
+                style = MaterialTheme.typography.labelSmall,
                 color = AtlasColors.TextSecondary,
             )
             ThinkingMode.entries.forEach { mode ->
@@ -575,16 +671,30 @@ private fun ThinkingAndAttachmentRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (active) AtlasColors.CharcoalDark else AtlasColors.TextSecondary,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Surface(
+                color = Color(0xFFE5ECEF),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.clickable { onCycleArrayMode() },
+            ) {
+                Text(
+                    text = "Tier: ${arrayRoutingMode.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AtlasColors.CharcoalDark,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+
             Surface(
                 color = if (webSearchEnabled) Color(0xFFE9F3D8) else AtlasColors.LightSurface,
                 shape = RoundedCornerShape(999.dp),
@@ -596,7 +706,7 @@ private fun ThinkingAndAttachmentRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (webSearchEnabled) AtlasColors.GreenDark else AtlasColors.TextSecondary,
                     fontWeight = if (webSearchEnabled) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
 

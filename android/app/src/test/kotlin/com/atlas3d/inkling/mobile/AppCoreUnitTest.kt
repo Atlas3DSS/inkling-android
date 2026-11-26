@@ -16,15 +16,22 @@ import com.atlas3d.inkling.mobile.data.PinnedFileSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.data.FsVerityFileProbe
 import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
+import com.atlas3d.inkling.mobile.runtime.ArrayRoutingMode
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.ChatWireMessage
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
+import com.atlas3d.inkling.mobile.runtime.FastTalkerCoordinator
+import com.atlas3d.inkling.mobile.runtime.FastTalkerRuntime
+import com.atlas3d.inkling.mobile.runtime.HomeBrainClient
+import com.atlas3d.inkling.mobile.runtime.HomeBrainConfig
+import com.atlas3d.inkling.mobile.runtime.HomeBrainConfigStore
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.MiniJson
 import com.atlas3d.inkling.mobile.runtime.ModelLoadProgressCallback
 import com.atlas3d.inkling.mobile.runtime.NativeInferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.NativeToolCall
 import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
+import com.atlas3d.inkling.mobile.runtime.TinyArrayTools
 import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
 import com.atlas3d.inkling.mobile.runtime.WebSearchTool
 import org.junit.Assert.assertEquals
@@ -973,6 +980,145 @@ class AppCoreUnitTest {
             assertEquals("2025 World Series winner", WebSearchTool.extractQueryFromArguments(res.toolCalls[0].argumentsJson))
             assertTrue(capturedToolsJson.contains("\"web_search\""))
             assertTrue(capturedMessagesJson.contains("who won the world series last year"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun homeBrainClientEnforcesLocalLanOnlyAndParsesStreamingSseAndReasoningEffortOff() {
+        val client = HomeBrainClient(connectTimeoutMs = 2_000, readTimeoutMs = 5_000)
+        assertTrue(client.isLocalLanUrl("http://192.168.86.28:8080"))
+        assertTrue(client.isLocalLanUrl("10.0.0.5:8080"))
+        assertTrue(client.isLocalLanUrl("http://127.0.0.1:8080"))
+        assertTrue(client.isLocalLanUrl("http://homebrain.local:8080"))
+        assertFalse(client.isLocalLanUrl("https://api.openai.com"))
+        assertFalse(client.isLocalLanUrl("https://atlas3d.example.com"))
+        assertFalse(client.isLocalLanUrl(""))
+
+        val capturedBody = StringBuilder()
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            while (!server.isClosed) {
+                runCatching {
+                    server.accept().use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                        val reqLine = reader.readLine() ?: return@use
+                        var contentLen = 0
+                        while (true) {
+                            val h = reader.readLine() ?: break
+                            if (h.isEmpty()) break
+                            if (h.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLen = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLen > 0) {
+                            val buf = CharArray(contentLen)
+                            var r = 0
+                            while (r < contentLen) {
+                                val n = reader.read(buf, r, contentLen - r)
+                                if (n <= 0) break
+                                r += n
+                            }
+                            capturedBody.append(buf, 0, r)
+                        }
+                        val out = sock.getOutputStream()
+                        if (reqLine.startsWith("GET /health")) {
+                            val body = """{"status":"ok","model":"inkling-2-mini"}"""
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(Charsets.UTF_8))
+                        } else {
+                            val sse = buildString {
+                                append("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"check \"}}]}\n\n")
+                                append("data: {\"choices\":[{\"delta\":{\"content\":\"19/77\"}}]}\n\n")
+                                append("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":52,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":30}}}\n\n")
+                                append("data: [DONE]\n\n")
+                            }
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${sse.toByteArray().size}\r\nConnection: close\r\n\r\n$sse".toByteArray(Charsets.UTF_8))
+                        }
+                        out.flush()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val base = "http://127.0.0.1:${server.localPort}"
+            val health = client.checkHealth(base)
+            assertTrue(health.reachable)
+            assertEquals("inkling-2-mini", health.modelId)
+
+            val streamed = StringBuilder()
+            val res = client.streamChat(
+                rawBaseUrl = base,
+                messages = listOf(ChatWireMessage(role = "user", content = "Compute 19/77")),
+                thinkingMode = ThinkingMode.OFF,
+                modelIdHint = "inkling-2-mini",
+            ) { _, c, _ -> streamed.append(c) }
+            assertTrue(res.ok)
+            assertEquals("19/77", res.content)
+            assertEquals("19/77", streamed.toString())
+            assertEquals("check ", res.reasoning)
+            assertEquals(30, res.cachedPromptTokens)
+            assertTrue(res.firstTokenTtftMs >= 0.0)
+            assertTrue(capturedBody.toString().contains("\"reasoning_effort\":\"off\""))
+        } finally {
+            server.close()
+            t.join(1000L)
+        }
+    }
+
+    @Test
+    fun tinyArrayToolsAndFastTalkerCoordinatorParseEscalationAndPersistConfig() {
+        val dir = Files.createTempDirectory("atlas_tiny_array_test").toFile()
+        try {
+            val schema = TinyArrayTools.buildToolsSchemaJson(
+                webSearchEnabled = true,
+                inklingAvailable = true,
+                homeBrainAvailable = true,
+            )
+            assertTrue(schema.contains(TinyArrayTools.TOOL_WEB_SEARCH))
+            assertTrue(schema.contains(TinyArrayTools.TOOL_ESCALATE_INKLING))
+            assertTrue(schema.contains(TinyArrayTools.TOOL_ESCALATE_HOME_BRAIN))
+            assertEquals(
+                "needs deep math proof",
+                TinyArrayTools.extractReasonFromArguments("""{"reason":"needs deep math proof"}"""),
+            )
+
+            val cfgStore = HomeBrainConfigStore(File(dir, "hb.json"))
+            cfgStore.save(HomeBrainConfig(baseUrl = "http://192.168.86.28:8080", routingMode = ArrayRoutingMode.AUTO))
+            val loaded = cfgStore.load()
+            assertEquals("http://192.168.86.28:8080", loaded.baseUrl)
+            assertEquals(ArrayRoutingMode.AUTO, loaded.routingMode)
+
+            val fakeFt = object : FastTalkerRuntime {
+                override val isNativeLoaded = true
+                override fun loadModel(ggufPath: String, maxCtx: Int, nThreads: Int) = 11L
+                override fun destroyModel(handle: Long) {}
+                override fun cancel(handle: Long) {}
+                override fun resetKv(handle: Long) {}
+                override fun generateChatStreamingWithTools(
+                    handle: Long,
+                    messagesJson: String,
+                    toolsJson: String,
+                    enableThinking: Boolean,
+                    reasoningBudgetTokens: Int,
+                    maxNewTokens: Int,
+                    temperature: Float,
+                    callback: TokenStreamCallback,
+                ) = """{"prompt_tokens":80,"reused_kv_tokens":0,"generated_tokens":14,"decode_tok_s":63.2,"finish_reason":"tool_calls","tool_calls":[{"id":"ft_1","name":"escalate_to_inkling","arguments":"{\"reason\":\"complex derivation\"}"}],"error":""}"""
+                override fun getLastError() = ""
+            }
+            val coord = FastTalkerCoordinator(fakeFt)
+            val modelFile = File(dir, "fake.gguf").apply { writeText("gguf") }
+            assertTrue(coord.open(modelFile, "Qwen3.5-0.8B").ok)
+            val res = coord.generateChatStreamingWithTools(
+                messages = listOf(ChatWireMessage(role = "user", content = "prove Fermat")),
+                toolsJson = schema,
+                enableThinking = true,
+                reasoningBudgetTokens = 80,
+            ) { _, _, _ -> }
+            assertEquals(63.2, res.decodeTokPerSec, 1e-6)
+            assertEquals(1, res.toolCalls.size)
+            assertEquals("escalate_to_inkling", res.toolCalls[0].name)
         } finally {
             dir.deleteRecursively()
         }
