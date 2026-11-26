@@ -6,23 +6,36 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -64,10 +77,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.atlas3d.inkling.mobile.R
 import com.atlas3d.inkling.mobile.data.ChatMessage
@@ -143,7 +159,7 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.atlas_logo),
+                            painter = painterResource(id = R.drawable.atlas_logo_512),
                             contentDescription = "Atlas Inkling",
                             modifier = Modifier.size(28.dp),
                         )
@@ -278,10 +294,9 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.atlas_logo),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
+                            AtlasThinkingLogo(
+                                isGenerating = uiState.isGenerating,
+                                logoSize = 26.dp,
                             )
                             Text(
                                 text = "Inkling",
@@ -289,6 +304,10 @@ fun ChatScreen(
                                 color = AtlasColors.CharcoalDark,
                             )
                             val pillLabel = when {
+                                uiState.isInferenceWired && uiState.isGenerating && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
+                                    "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · On-Device"
+                                }
+                                uiState.isInferenceWired && uiState.isGenerating -> "Thinking · On-Device"
                                 uiState.isInferenceWired && (uiState.liveTokensPerSec ?: 0.0) > 0.0 -> {
                                     "${((uiState.liveTokensPerSec ?: 0.0) * 10.0).roundToInt() / 10.0} tok/s · On-Device"
                                 }
@@ -297,7 +316,7 @@ fun ChatScreen(
                             }
                             StatusPill(
                                 text = pillLabel,
-                                isPreview = !uiState.isInferenceWired,
+                                isPreview = !uiState.isInferenceWired || !uiState.isModelVerifiedReady,
                             )
                         }
                     },
@@ -313,7 +332,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(AtlasColors.CardWhite)
-                        .imePadding(),
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
                 ) {
                     HorizontalDivider(color = AtlasColors.LightGreyDivider)
                     ThinkingAndAttachmentRow(
@@ -375,8 +394,12 @@ fun ChatScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val lastMsgId = messages.lastOrNull()?.id
                         items(messages, key = { it.id }) { msg ->
-                            MessageBubble(msg)
+                            val isActiveThinkingBubble = uiState.isGenerating &&
+                                msg.role == ChatRole.ASSISTANT &&
+                                msg.id == lastMsgId
+                            MessageBubble(msg = msg, isGeneratingBubble = isActiveThinkingBubble)
                         }
                     }
                 }
@@ -402,6 +425,86 @@ private fun StatusPill(text: String, isPreview: Boolean) {
     }
 }
 
+/**
+ * Three-layer Atlas thinking spinner per `atlas_brand_pack/README.md`:
+ * stack shadow (50% black blur), #86C232 outer glow, then 512 px geometric master logo,
+ * rotating all three smoothly together (1 turn / 6 s). Both 768 px halo layers draw at
+ * 1.5x the logo size; the shadow translates ~3% downward after rotation so the drop stays fixed.
+ */
+@Composable
+private fun AtlasThinkingLogo(
+    isGenerating: Boolean,
+    logoSize: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.size(logoSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isGenerating) {
+            val infiniteTransition = rememberInfiniteTransition(label = "atlasThinkingSpinner")
+            val rotationDeg by infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 6000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "atlasRotationDeg",
+            )
+            val glowAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.78f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "atlasGlowAlpha",
+            )
+            val haloSize = logoSize * 1.5f
+            Image(
+                painter = painterResource(id = R.drawable.atlas_spinner_shadow_768),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .requiredSize(haloSize)
+                    .graphicsLayer {
+                        translationY = logoSize.toPx() * 0.03f
+                        rotationZ = rotationDeg
+                    },
+            )
+            Image(
+                painter = painterResource(id = R.drawable.atlas_spinner_glow_768),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .requiredSize(haloSize)
+                    .graphicsLayer {
+                        rotationZ = rotationDeg
+                        alpha = glowAlpha
+                    },
+            )
+            Image(
+                painter = painterResource(id = R.drawable.atlas_logo_512),
+                contentDescription = "Atlas Inkling thinking",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(logoSize)
+                    .graphicsLayer {
+                        rotationZ = rotationDeg
+                    },
+            )
+        } else {
+            Image(
+                painter = painterResource(id = R.drawable.atlas_logo_512),
+                contentDescription = "Atlas Inkling",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(logoSize),
+            )
+        }
+    }
+}
+
 @Composable
 private fun EmptyChatPrompt(
     hardwareSummary: String,
@@ -413,9 +516,9 @@ private fun EmptyChatPrompt(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(
-            painter = painterResource(id = R.drawable.atlas_logo),
+            painter = painterResource(id = R.drawable.atlas_logo_512),
             contentDescription = null,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.size(48.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
@@ -556,7 +659,10 @@ private fun ComposerBar(
 }
 
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
+private fun MessageBubble(
+    msg: ChatMessage,
+    isGeneratingBubble: Boolean = false,
+) {
     val isUser = msg.role == ChatRole.USER
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -577,7 +683,20 @@ private fun MessageBubble(msg: ChatMessage) {
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (!msg.thinkingSummary.isNullOrBlank()) {
+                if (isGeneratingBubble) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AtlasThinkingLogo(isGenerating = true, logoSize = 20.dp)
+                        Text(
+                            text = msg.thinkingSummary?.ifBlank { "Thinking on-device..." } ?: "Thinking on-device...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AtlasColors.GreenDark,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else if (!msg.thinkingSummary.isNullOrBlank()) {
                     Text(
                         text = msg.thinkingSummary,
                         style = MaterialTheme.typography.labelSmall,

@@ -39,7 +39,7 @@ data class MainUiState(
     val showOnboarding: Boolean = true,
     val isPreviewShellMode: Boolean = true,
     val isInferenceWired: Boolean = false,
-    val downloadUrlInput: String = ModelCatalog.PrimaryModel.defaultDownloadUrl,
+    val downloadUrlInput: String = ModelCatalog.PrimaryExl3Manifest.defaultBaseUrl,
     val conversations: List<ConversationRecord> = emptyList(),
     val activeConversationId: String = "",
     val composerText: String = "",
@@ -99,7 +99,10 @@ class MainViewModel(
     }
 
     private fun loadInitialState() {
-        val initialModelState = downloadManager.inspectInitialState()
+        val initialModelState = downloadManager.inspectManifestState(
+            manifest = ModelCatalog.PrimaryExl3Manifest,
+            verifyDigests = false,
+        )
         val snap = store.load()
 
         _uiState.update {
@@ -162,12 +165,15 @@ class MainViewModel(
                 }
                 is LocalCheckpointResult.Rejected -> {
                     runtimeCoordinator.closeSession()
-                    val dlState = downloadManager.inspectInitialState()
+                    val dlState = downloadManager.inspectManifestState(
+                        manifest = ModelCatalog.PrimaryExl3Manifest,
+                        verifyDigests = false,
+                    )
                     val effState = if (dlState is ModelAvailability.NotDownloaded) {
                         ModelAvailability.Error(
                             message = localScan.reason,
                             downloadedBytes = 0L,
-                            expectedBytes = ModelCatalog.PrimaryModel.expectedBytes,
+                            expectedBytes = ModelCatalog.PrimaryExl3Manifest.totalExpectedBytes,
                         )
                     } else {
                         dlState
@@ -210,11 +216,11 @@ class MainViewModel(
 
     fun startOrResumeModelDownload() {
         if (downloadJob?.isActive == true) return
-        val currentState = downloadManager.inspectInitialState()
-        if (currentState is ModelAvailability.Ready && runtimeCoordinator.isSessionReady) {
+        val existingState = _uiState.value.modelAvailability
+        if (existingState is ModelAvailability.Ready && runtimeCoordinator.isSessionReady) {
             _uiState.update {
                 it.copy(
-                    modelAvailability = currentState,
+                    modelAvailability = existingState,
                     showOnboarding = false,
                     isPreviewShellMode = false,
                     isInferenceWired = true,
@@ -222,18 +228,22 @@ class MainViewModel(
             }
             return
         }
-        val url = _uiState.value.downloadUrlInput.trim()
-        InklingInferenceService.updateStatus(appContext, "Checking Atlas Inkling model artifact...")
+        val baseUrl = _uiState.value.downloadUrlInput.trim()
+        InklingInferenceService.updateStatus(appContext, "Checking Atlas Inkling 7-file EXL3 checkpoint...")
         downloadJob = viewModelScope.launch(Dispatchers.IO) {
-            val finalState = downloadManager.downloadOrResume(url) { progress ->
+            val finalState = downloadManager.downloadManifestOrResume(
+                baseUrl = baseUrl,
+                manifest = ModelCatalog.PrimaryExl3Manifest,
+            ) { progress ->
                 _uiState.update { it.copy(modelAvailability = progress) }
             }
-            _uiState.update {
-                it.copy(
+            _uiState.update { current ->
+                val keepLive = runtimeCoordinator.isSessionReady && finalState is ModelAvailability.Ready
+                current.copy(
                     modelAvailability = finalState,
                     showOnboarding = finalState !is ModelAvailability.Ready,
-                    isPreviewShellMode = true,
-                    isInferenceWired = false,
+                    isPreviewShellMode = !keepLive,
+                    isInferenceWired = keepLive,
                 )
             }
             InklingInferenceService.stop(appContext)
@@ -249,11 +259,10 @@ class MainViewModel(
     }
 
     fun refreshLocalModelCheck() {
-        val state = downloadManager.inspectInitialState()
-        _uiState.update {
-            it.copy(
-                modelAvailability = state,
-                showOnboarding = state !is ModelAvailability.Ready,
+        _uiState.update { current ->
+            val keepReady = current.modelAvailability is ModelAvailability.Ready && runtimeCoordinator.isSessionReady
+            current.copy(
+                modelAvailability = if (keepReady) current.modelAvailability else ModelAvailability.Verifying,
                 isPreviewShellMode = !runtimeCoordinator.isSessionReady,
                 isInferenceWired = runtimeCoordinator.isSessionReady,
             )
@@ -262,18 +271,30 @@ class MainViewModel(
     }
 
     /**
-     * Opens the chat composer explicitly in UI Preview mode without promoting
-     * [MainUiState.modelAvailability] to [ModelAvailability.Ready].
+     * Returns to chat. If a verified local checkpoint and native session are already active,
+     * preserves [ModelAvailability.Ready] and live inference state; otherwise enters honest UI Preview.
      */
     fun enterOfflineChatPreview() {
-        val verifiedState = downloadManager.inspectInitialState()
-        _uiState.update {
-            it.copy(
-                modelAvailability = verifiedState,
-                isPreviewShellMode = !runtimeCoordinator.isSessionReady,
-                isInferenceWired = runtimeCoordinator.isSessionReady,
-                showOnboarding = false,
-            )
+        _uiState.update { current ->
+            val hasLiveReady = current.modelAvailability is ModelAvailability.Ready && runtimeCoordinator.isSessionReady
+            if (hasLiveReady) {
+                current.copy(
+                    isPreviewShellMode = false,
+                    isInferenceWired = true,
+                    showOnboarding = false,
+                )
+            } else {
+                val manifestState = downloadManager.inspectManifestState(
+                    manifest = ModelCatalog.PrimaryExl3Manifest,
+                    verifyDigests = false,
+                )
+                current.copy(
+                    modelAvailability = manifestState,
+                    isPreviewShellMode = true,
+                    isInferenceWired = false,
+                    showOnboarding = false,
+                )
+            }
         }
     }
 

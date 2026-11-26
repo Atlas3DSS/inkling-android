@@ -53,7 +53,9 @@ fun OnboardingDownloadScreen(
     onContinuePreview: () -> Unit,
 ) {
     var showMirrorField by remember { mutableStateOf(false) }
-    val hasPinnedCatalog = ModelCatalog.PrimaryModel.hasPinnedArtifact()
+    val manifest = ModelCatalog.PrimaryExl3Manifest
+    val hasPinnedCatalog = manifest.hasPinnedFiles()
+    val isReady = availability is ModelAvailability.Ready
 
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
@@ -96,10 +98,10 @@ fun OnboardingDownloadScreen(
                     shape = RoundedCornerShape(20.dp),
                 ) {
                     Text(
-                        text = if (hasPinnedCatalog) {
-                            "100% On-Device · Offline AI"
-                        } else {
-                            "Atlas Inkling · Preview Shell"
+                        text = when {
+                            isReady -> "100% On-Device · Ready Offline"
+                            hasPinnedCatalog -> "100% On-Device · Zero Collection"
+                            else -> "Atlas Inkling · Preview Shell"
                         },
                         color = AtlasColors.LimePrimary,
                         style = MaterialTheme.typography.labelMedium,
@@ -119,17 +121,59 @@ fun OnboardingDownloadScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = ModelCatalog.PrimaryModel.displayName,
+                        text = manifest.displayName,
                         style = MaterialTheme.typography.headlineSmall,
                         color = AtlasColors.CharcoalDark,
                     )
                     Text(
-                        text = ModelCatalog.PrimaryModel.quantSummary,
+                        text = manifest.quantSummary,
                         style = MaterialTheme.typography.bodyMedium,
                         color = AtlasColors.TextSecondary,
                     )
 
                     when (availability) {
+                        is ModelAvailability.Ready -> {
+                            Surface(
+                                color = Color(0xFFE9F3D8),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Verified On-Device Checkpoint Ready",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = AtlasColors.GreenDark,
+                                    )
+                                    Text(
+                                        text = "${formatGiB(availability.verifiedBytes)} · SHA-256 ${availability.verifiedSha256Hex.take(12)}…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AtlasColors.CharcoalDark,
+                                    )
+                                    Text(
+                                        text = availability.modelFile.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtlasColors.TextSecondary,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = onContinuePreview,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AtlasColors.LimePrimary,
+                                    contentColor = AtlasColors.CharcoalDark,
+                                ),
+                            ) {
+                                Text("Return to Chat", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
                         is ModelAvailability.Downloading -> {
                             val pct = if (availability.totalBytes > 0L) {
                                 (availability.downloadedBytes.toFloat() / availability.totalBytes.toFloat())
@@ -214,35 +258,7 @@ fun OnboardingDownloadScreen(
                                     value = downloadUrl,
                                     onValueChange = onUrlChange,
                                     singleLine = true,
-                                    label = { Text("Verified Checkpoint URL (optional)") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            Button(
-                                onClick = onStartOrResume,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = AtlasColors.LimePrimary,
-                                    contentColor = AtlasColors.CharcoalDark,
-                                ),
-                            ) {
-                                Text(
-                                    text = if (availability.downloadedBytes > 0L) "Verify / Resume Download" else "Download Model",
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-
-                        else -> {
-                            if (showMirrorField) {
-                                OutlinedTextField(
-                                    value = downloadUrl,
-                                    onValueChange = onUrlChange,
-                                    singleLine = true,
-                                    label = { Text("Checkpoint URL (optional)") },
+                                    label = { Text("Checkpoint Base URL (LAN / Companion / Mirror)") },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -262,7 +278,50 @@ fun OnboardingDownloadScreen(
                                     contentColor = AtlasColors.CharcoalDark,
                                 ),
                             ) {
-                                Text("1-Tap Download & Verify (9 GB)", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (availability.downloadedBytes > 0L) "Verify / Resume 7-File Pack" else "Download 7-File Pack (9.6 GB)",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        else -> {
+                            if (showMirrorField || downloadUrl.isNotBlank()) {
+                                OutlinedTextField(
+                                    value = downloadUrl,
+                                    onValueChange = onUrlChange,
+                                    singleLine = true,
+                                    label = { Text("Checkpoint Base URL (LAN / Companion / Mirror)") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Text(
+                                    text = "7 pinned files (${formatGiB(manifest.totalExpectedBytes)}). Enter a local LAN / Companion Host / mirror base URL or sideload the checkpoint folder.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AtlasColors.TextSecondary,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (downloadUrl.isBlank()) {
+                                        showMirrorField = true
+                                    } else {
+                                        onStartOrResume()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AtlasColors.LimePrimary,
+                                    contentColor = AtlasColors.CharcoalDark,
+                                ),
+                            ) {
+                                Text(
+                                    text = if (downloadUrl.isBlank()) "Enter Base URL to Download (9.6 GB)" else "Download & Verify 7-File Pack",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
@@ -273,20 +332,23 @@ fun OnboardingDownloadScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(onClick = { showMirrorField = !showMirrorField }) {
-                            Text(if (showMirrorField) "Hide URL" else "Custom URL")
+                            Text(if (showMirrorField) "Hide URL" else "Mirror URL")
                         }
                         TextButton(onClick = onRefreshCheck) {
-                            Text("Verify Local File")
+                            Text("Verify Local")
                         }
                         TextButton(onClick = onContinuePreview) {
-                            Text("Open UI Preview", color = AtlasColors.GreenDark)
+                            Text(
+                                text = if (isReady) "Back to Chat" else "UI Preview",
+                                color = AtlasColors.GreenDark,
+                            )
                         }
                     }
                 }
             }
 
             Text(
-                text = "Atlas 3DSS Inkling · Strictly requires pinned size + SHA-256 verification",
+                text = "Atlas 3DSS Inkling · 7-file SHA-256 pinned · Zero data collection",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFFB8C0C4),
             )

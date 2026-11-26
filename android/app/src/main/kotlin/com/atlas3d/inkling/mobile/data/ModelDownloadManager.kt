@@ -35,6 +35,221 @@ class ModelDownloadManager(
 
     fun targetFile(): File = File(modelsDir, spec.fileName)
     fun partFile(): File = File(modelsDir, "${spec.fileName}.part")
+    fun manifestDir(manifest: ModelManifestSpec = ModelCatalog.PrimaryExl3Manifest): File =
+        File(modelsDir, manifest.directoryName)
+
+    /**
+     * Inspects a multi-file pinned checkpoint manifest directory (e.g. the 7-file EXL3 checkpoint).
+     * When [verifyDigests] is false, validates presence and byte sizes quickly without blocking startup;
+     * [downloadManifestOrResume] always verifies every file's exact size and 64-hex SHA-256 digest.
+     */
+    fun inspectManifestState(
+        manifest: ModelManifestSpec = ModelCatalog.PrimaryExl3Manifest,
+        verifyDigests: Boolean = false,
+    ): ModelAvailability {
+        val totalExpected = manifest.totalExpectedBytes
+        if (!manifest.hasPinnedFiles()) {
+            return ModelAvailability.Error(
+                message = "Checkpoint manifest pins are incomplete.",
+                downloadedBytes = 0L,
+                expectedBytes = totalExpected,
+            )
+        }
+
+        val dir = manifestDir(manifest)
+        if (!dir.isDirectory) {
+            return ModelAvailability.NotDownloaded
+        }
+
+        var verifiedBytes = 0L
+        var anyFileOrPart = false
+        var allExactSizePresent = true
+
+        for (entry in manifest.files) {
+            val target = File(dir, entry.relativePath)
+            val part = File(dir, "${entry.relativePath}.part")
+            when {
+                target.isFile -> {
+                    anyFileOrPart = true
+                    val len = target.length()
+                    if (len != entry.expectedBytes) {
+                        return ModelAvailability.Error(
+                            message = "File size mismatch for ${entry.relativePath}: got $len bytes, expected ${entry.expectedBytes} bytes.",
+                            downloadedBytes = verifiedBytes + len,
+                            expectedBytes = totalExpected,
+                        )
+                    }
+                    if (verifyDigests) {
+                        val actualHex = runCatching { sha256HexProvider(target) }.getOrDefault("")
+                        if (!actualHex.equals(entry.expectedSha256Hex, ignoreCase = true)) {
+                            return ModelAvailability.Error(
+                                message = "SHA-256 verification failed for ${entry.relativePath}.",
+                                downloadedBytes = verifiedBytes + len,
+                                expectedBytes = totalExpected,
+                            )
+                        }
+                    }
+                    verifiedBytes += len
+                }
+                part.isFile && part.length() > 0L -> {
+                    anyFileOrPart = true
+                    allExactSizePresent = false
+                    val len = part.length()
+                    if (len > entry.expectedBytes) {
+                        return ModelAvailability.Error(
+                            message = "Partial file ${entry.relativePath} ($len bytes) exceeds pinned size (${entry.expectedBytes} bytes).",
+                            downloadedBytes = verifiedBytes + len,
+                            expectedBytes = totalExpected,
+                        )
+                    }
+                    verifiedBytes += len
+                }
+                else -> {
+                    allExactSizePresent = false
+                }
+            }
+        }
+
+        return when {
+            !anyFileOrPart -> ModelAvailability.NotDownloaded
+            allExactSizePresent && verifyDigests -> ModelAvailability.Ready(
+                modelFile = dir,
+                verifiedBytes = totalExpected,
+                verifiedSha256Hex = computeManifestDigestHex(manifest),
+            )
+            else -> ModelAvailability.PartialResumeAvailable(
+                downloadedBytes = verifiedBytes,
+                expectedBytes = totalExpected,
+            )
+        }
+    }
+
+    /**
+     * Resumable multi-file HTTP Range downloader for the pinned 7-file unpacked EXL3 checkpoint.
+     * Supports any HTTP/HTTPS base URL (LAN server, Atlas Companion Host, or future Hugging Face repo),
+     * reuses already-verified files with zero HTTP requests, and enforces exact size + SHA-256 per file.
+     */
+    fun downloadManifestOrResume(
+        baseUrl: String,
+        manifest: ModelManifestSpec = ModelCatalog.PrimaryExl3Manifest,
+        onState: (ModelAvailability) -> Unit,
+    ): ModelAvailability {
+        canceled.set(false)
+        val totalExpected = manifest.totalExpectedBytes
+        if (!manifest.hasPinnedFiles()) {
+            val err = ModelAvailability.Error(
+                message = "Checkpoint manifest pins are incomplete.",
+                downloadedBytes = 0L,
+                expectedBytes = totalExpected,
+            )
+            onState(err)
+            return err
+        }
+
+        val dir = manifestDir(manifest)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val normalizedBase = baseUrl.trim().trimEnd('/')
+        var completedBytes = 0L
+
+        for (entry in manifest.files) {
+            if (canceled.get()) {
+                val paused = ModelAvailability.PartialResumeAvailable(completedBytes, totalExpected)
+                onState(paused)
+                return paused
+            }
+            val fileSpec = ModelSpec(
+                id = "${manifest.id}:${entry.relativePath}",
+                displayName = entry.relativePath,
+                quantSummary = manifest.quantSummary,
+                fileName = entry.relativePath,
+                expectedBytes = entry.expectedBytes,
+                expectedSha256Hex = entry.expectedSha256Hex,
+                defaultDownloadUrl = "",
+            )
+            val fileMgr = ModelDownloadManager(
+                modelsDir = dir,
+                spec = fileSpec,
+                sha256HexProvider = sha256HexProvider,
+            )
+            val fileUrl = if (normalizedBase.isEmpty()) "" else "$normalizedBase/${entry.relativePath}"
+            val filePrefixBytes = completedBytes
+            val res = fileMgr.downloadOrResume(fileUrl) { subState ->
+                if (canceled.get()) {
+                    fileMgr.requestCancel()
+                }
+                when (subState) {
+                    is ModelAvailability.Downloading -> onState(
+                        ModelAvailability.Downloading(
+                            downloadedBytes = (filePrefixBytes + subState.downloadedBytes).coerceAtMost(totalExpected),
+                            totalBytes = totalExpected,
+                        )
+                    )
+                    is ModelAvailability.Verifying -> onState(ModelAvailability.Verifying)
+                    is ModelAvailability.PartialResumeAvailable -> onState(
+                        ModelAvailability.PartialResumeAvailable(
+                            downloadedBytes = (filePrefixBytes + subState.downloadedBytes).coerceAtMost(totalExpected),
+                            expectedBytes = totalExpected,
+                        )
+                    )
+                    else -> Unit
+                }
+            }
+            when (res) {
+                is ModelAvailability.Ready -> {
+                    completedBytes += entry.expectedBytes
+                }
+                is ModelAvailability.PartialResumeAvailable -> {
+                    val paused = ModelAvailability.PartialResumeAvailable(
+                        downloadedBytes = (filePrefixBytes + res.downloadedBytes).coerceAtMost(totalExpected),
+                        expectedBytes = totalExpected,
+                    )
+                    onState(paused)
+                    return paused
+                }
+                is ModelAvailability.Error -> {
+                    val friendlyMsg = if (normalizedBase.isEmpty() && res.message.contains("No mirror URL", ignoreCase = true)) {
+                        "No remote base URL configured yet. Enter a LAN, Companion Host, or mirror base URL, or sideload the 7-file EXL3 checkpoint."
+                    } else {
+                        "${entry.relativePath}: ${res.message}"
+                    }
+                    val err = ModelAvailability.Error(
+                        message = friendlyMsg,
+                        downloadedBytes = (filePrefixBytes + res.downloadedBytes).coerceAtMost(totalExpected),
+                        expectedBytes = totalExpected,
+                    )
+                    onState(err)
+                    return err
+                }
+                else -> {
+                    val err = ModelAvailability.Error(
+                        message = "Unexpected state verifying ${entry.relativePath}.",
+                        downloadedBytes = filePrefixBytes,
+                        expectedBytes = totalExpected,
+                    )
+                    onState(err)
+                    return err
+                }
+            }
+        }
+
+        val ready = ModelAvailability.Ready(
+            modelFile = dir,
+            verifiedBytes = totalExpected,
+            verifiedSha256Hex = computeManifestDigestHex(manifest),
+        )
+        onState(ready)
+        return ready
+    }
+
+    private fun computeManifestDigestHex(manifest: ModelManifestSpec): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        manifest.files.sortedBy { it.relativePath }.forEach { entry ->
+            digest.update("${entry.relativePath}:${entry.expectedBytes}:${entry.expectedSha256Hex.lowercase()}\n".toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     fun inspectInitialState(): ModelAvailability {
         val target = targetFile()

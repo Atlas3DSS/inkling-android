@@ -43,3 +43,7 @@ target_link_libraries(inkling_app_jni PRIVATE
 target_compile_options(inkling_app_jni PRIVATE
   -Wall -Wextra -Wpedantic -Werror
 )
+
+target_link_options(inkling_app_jni PRIVATE
+  "-Wl,-z,max-page-size=16384"
+)

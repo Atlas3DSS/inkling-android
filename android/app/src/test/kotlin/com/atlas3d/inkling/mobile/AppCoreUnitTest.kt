@@ -10,7 +10,9 @@ import com.atlas3d.inkling.mobile.data.LocalCheckpointResult
 import com.atlas3d.inkling.mobile.data.ModelAvailability
 import com.atlas3d.inkling.mobile.data.ModelCatalog
 import com.atlas3d.inkling.mobile.data.ModelDownloadManager
+import com.atlas3d.inkling.mobile.data.ModelManifestSpec
 import com.atlas3d.inkling.mobile.data.ModelSpec
+import com.atlas3d.inkling.mobile.data.PinnedFileSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
@@ -575,6 +577,128 @@ class AppCoreUnitTest {
         } finally {
             resume.countDown()
             worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun primaryExl3ManifestPinsAllSevenFilesWithEmptyDefaultBaseUrl() {
+        val manifest = ModelCatalog.PrimaryExl3Manifest
+        assertTrue(manifest.hasPinnedFiles())
+        assertEquals(7, manifest.files.size)
+        assertEquals(9_630_407_204L, manifest.totalExpectedBytes)
+        assertEquals("", manifest.defaultBaseUrl)
+        assertEquals("Inkling-2-Mini-atlas-exl3-9g-fp8disk", manifest.directoryName)
+        manifest.files.forEach { f ->
+            assertTrue("Expected valid pin for ${f.relativePath}", f.hasValidPin())
+        }
+    }
+
+    @Test
+    fun manifestDownloadSupportsMultiFileRangeResumeZeroRequestReuseAndEmptyUrlGuard() {
+        val dir = Files.createTempDirectory("atlas_manifest_dl_test").toFile()
+        val f1 = """{"model_type":"inkling"}""".toByteArray(Charsets.UTF_8)
+        val f2 = "Atlas3DSS-EXL3-Shard-Payload-Data-0123456789".toByteArray(Charsets.UTF_8)
+        val filesByPath = mapOf(
+            "/pack/config.json" to f1,
+            "/pack/shard.safetensors" to f2,
+        )
+        val serverSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val requestPaths = CopyOnWriteArrayList<String>()
+        val serverThread = Thread {
+            while (!serverSocket.isClosed) {
+                runCatching {
+                    serverSocket.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+                        val reqLine = reader.readLine() ?: return@use
+                        val path = reqLine.split(" ").getOrElse(1) { "" }
+                        var rangeHeader: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Range:", ignoreCase = true)) {
+                                rangeHeader = line.substringAfter(':').trim()
+                            }
+                        }
+                        requestPaths.add(path)
+                        val out = socket.getOutputStream()
+                        val payload = filesByPath[path]
+                        if (payload == null) {
+                            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                        } else if (rangeHeader != null && rangeHeader!!.startsWith("bytes=")) {
+                            val start = rangeHeader!!.removePrefix("bytes=").substringBefore('-').toInt()
+                            val slice = payload.copyOfRange(start, payload.size)
+                            val headers = buildString {
+                                append("HTTP/1.1 206 Partial Content\r\n")
+                                append("Content-Length: ${slice.size}\r\n")
+                                append("Content-Range: bytes $start-${payload.size - 1}/${payload.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.US_ASCII))
+                            out.write(slice)
+                        } else {
+                            val headers = buildString {
+                                append("HTTP/1.1 200 OK\r\n")
+                                append("Content-Length: ${payload.size}\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headers.toByteArray(Charsets.US_ASCII))
+                            out.write(payload)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val manifest = ModelManifestSpec(
+                id = "test-manifest",
+                displayName = "Test Pack",
+                quantSummary = "EXL3",
+                directoryName = "test-pack",
+                defaultBaseUrl = "",
+                files = listOf(
+                    PinnedFileSpec("config.json", f1.size.toLong(), sha256Hex(f1)),
+                    PinnedFileSpec("shard.safetensors", f2.size.toLong(), sha256Hex(f2)),
+                ),
+            )
+            val modelsDir = File(dir, "models").apply { mkdirs() }
+            val mgr = ModelDownloadManager(modelsDir)
+
+            // Empty base URL fails cleanly without misleading "not pinned" message
+            assertTrue(mgr.inspectManifestState(manifest) is ModelAvailability.NotDownloaded)
+            val emptyErr = mgr.downloadManifestOrResume("", manifest) { }
+            assertTrue(emptyErr is ModelAvailability.Error)
+            assertFalse((emptyErr as ModelAvailability.Error).message.contains("not pinned", ignoreCase = true))
+
+            // Pre-seed shard .part prefix -> inspect reports PartialResumeAvailable, download resumes via Range
+            val packDir = mgr.manifestDir(manifest).apply { mkdirs() }
+            File(packDir, "shard.safetensors.part").writeBytes(f2.copyOfRange(0, 12))
+            val partial = mgr.inspectManifestState(manifest)
+            assertTrue(partial is ModelAvailability.PartialResumeAvailable)
+            assertEquals(12L, (partial as ModelAvailability.PartialResumeAvailable).downloadedBytes)
+
+            val baseUrl = "http://127.0.0.1:${serverSocket.localPort}/pack/"
+            val ready = mgr.downloadManifestOrResume(baseUrl, manifest) { }
+            assertTrue(ready is ModelAvailability.Ready)
+            assertEquals((f1.size + f2.size).toLong(), (ready as ModelAvailability.Ready).verifiedBytes)
+            assertTrue(ModelSpec.isValidSha256Hex(ready.verifiedSha256Hex))
+            assertEquals(f1.toList(), File(packDir, "config.json").readBytes().toList())
+            assertEquals(f2.toList(), File(packDir, "shard.safetensors").readBytes().toList())
+            assertEquals(2, requestPaths.size)
+
+            // Re-running verify/download makes zero HTTP requests once all manifest files are verified
+            val readyAgain = mgr.downloadManifestOrResume("", manifest) { }
+            assertTrue(readyAgain is ModelAvailability.Ready)
+            assertEquals(2, requestPaths.size)
+            assertTrue(mgr.inspectManifestState(manifest, verifyDigests = true) is ModelAvailability.Ready)
+        } finally {
+            serverSocket.close()
+            serverThread.join(1000L)
+            dir.deleteRecursively()
         }
     }
 }
