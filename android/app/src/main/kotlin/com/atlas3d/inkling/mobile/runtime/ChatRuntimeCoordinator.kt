@@ -12,6 +12,20 @@ data class NativeSessionOpenResult(
     val error: String = "",
 )
 
+data class NativeToolCall(
+    val id: String,
+    val name: String,
+    val argumentsJson: String,
+)
+
+data class ChatWireMessage(
+    val role: String,
+    val content: String? = null,
+    val name: String? = null,
+    val toolCallId: String? = null,
+    val toolCalls: List<NativeToolCall> = emptyList(),
+)
+
 data class NativeGenerateResult(
     val promptTokens: Int = 0,
     val reusedKvTokens: Int = 0,
@@ -47,6 +61,7 @@ data class NativeGenerateResult(
     val decodeExpertCacheMisses: Long = 0L,
     val decodeExpertDiskReadBytes: Long = 0L,
     val finishReason: String = "",
+    val toolCalls: List<NativeToolCall> = emptyList(),
     val checkpointSaved: Boolean = false,
     val error: String = "",
 )
@@ -136,6 +151,24 @@ interface InferenceRuntime {
         kvCkptPath: String,
         callback: TokenStreamCallback,
     ): String
+    fun generateChatStreamingWithTools(
+        handle: Long,
+        messagesJson: String,
+        toolsJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback,
+    ): String = generateChatStreaming(
+        handle = handle,
+        messagesJson = messagesJson,
+        thinkingEffort = thinkingEffort,
+        maxNewTokens = maxNewTokens,
+        temperature = temperature,
+        kvCkptPath = kvCkptPath,
+        callback = callback,
+    )
     fun getLastError(): String
 }
 
@@ -187,6 +220,26 @@ object NativeInferenceRuntime : InferenceRuntime {
     ): String = InklingNativeBridge.generateChatStreaming(
         handle,
         messagesJson,
+        thinkingEffort,
+        maxNewTokens,
+        temperature,
+        kvCkptPath,
+        callback,
+    )
+
+    override fun generateChatStreamingWithTools(
+        handle: Long,
+        messagesJson: String,
+        toolsJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback,
+    ): String = InklingNativeBridge.generateChatStreamingWithTools(
+        handle,
+        messagesJson,
+        toolsJson,
         thinkingEffort,
         maxNewTokens,
         temperature,
@@ -306,6 +359,29 @@ class ChatRuntimeCoordinator(
         shouldCancel: () -> Boolean = { false },
         onDelta: (reasoningDelta: String, contentDelta: String, liveTokPerSec: Double) -> Unit,
     ): NativeGenerateResult {
+        val wire = messages.map { (role, content) -> ChatWireMessage(role = role, content = content) }
+        return generateChatStreamingWithTools(
+            messages = wire,
+            toolsJson = "",
+            thinkingMode = thinkingMode,
+            maxNewTokens = maxNewTokens,
+            temperature = temperature,
+            kvCkptFile = kvCkptFile,
+            shouldCancel = shouldCancel,
+            onDelta = onDelta,
+        )
+    }
+
+    fun generateChatStreamingWithTools(
+        messages: List<ChatWireMessage>,
+        toolsJson: String = "",
+        thinkingMode: ThinkingMode,
+        maxNewTokens: Int = 512,
+        temperature: Float = 0.0f,
+        kvCkptFile: File? = null,
+        shouldCancel: () -> Boolean = { false },
+        onDelta: (reasoningDelta: String, contentDelta: String, liveTokPerSec: Double) -> Unit,
+    ): NativeGenerateResult {
         if (shouldCancel() || shuttingDown) return NativeGenerateResult(finishReason = "canceled")
         val h = activeHandle
         if (h == 0L) {
@@ -316,31 +392,58 @@ class ChatRuntimeCoordinator(
             ThinkingMode.LOW -> "low"
             ThinkingMode.MEDIUM -> "medium"
         }
-        val messagesJson = MiniJson.encodeMessagesJson(messages)
+        val messagesJson = MiniJson.encodeChatMessagesJson(messages)
         val deliver = onDelta
-        val raw = runtime.generateChatStreaming(
-            handle = h,
-            messagesJson = messagesJson,
-            thinkingEffort = effort,
-            maxNewTokens = maxNewTokens,
-            temperature = temperature,
-            kvCkptPath = kvCkptFile?.absolutePath.orEmpty(),
-            callback = object : TokenStreamCallback {
-                override fun isCanceled(): Boolean = shuttingDown || shouldCancel()
+        val cb = object : TokenStreamCallback {
+            override fun isCanceled(): Boolean = shuttingDown || shouldCancel()
 
-                override fun onDelta(reasoningDelta: String, contentDelta: String, liveTokensPerSec: Double): Boolean {
-                    if (isCanceled()) return false
-                    deliver(reasoningDelta, contentDelta, liveTokensPerSec)
-                    return !isCanceled()
-                }
-            },
-        )
+            override fun onDelta(reasoningDelta: String, contentDelta: String, liveTokensPerSec: Double): Boolean {
+                if (isCanceled()) return false
+                deliver(reasoningDelta, contentDelta, liveTokensPerSec)
+                return !isCanceled()
+            }
+        }
+        val raw = if (toolsJson.isBlank()) {
+            runtime.generateChatStreaming(
+                handle = h,
+                messagesJson = messagesJson,
+                thinkingEffort = effort,
+                maxNewTokens = maxNewTokens,
+                temperature = temperature,
+                kvCkptPath = kvCkptFile?.absolutePath.orEmpty(),
+                callback = cb,
+            )
+        } else {
+            runtime.generateChatStreamingWithTools(
+                handle = h,
+                messagesJson = messagesJson,
+                toolsJson = toolsJson,
+                thinkingEffort = effort,
+                maxNewTokens = maxNewTokens,
+                temperature = temperature,
+                kvCkptPath = kvCkptFile?.absolutePath.orEmpty(),
+                callback = cb,
+            )
+        }
         return parseGenerateResult(raw)
     }
 
+    @Suppress("UNCHECKED_CAST")
     private fun parseGenerateResult(raw: String): NativeGenerateResult {
         val obj = runCatching { MiniJson.parseObject(raw) }.getOrNull()
             ?: return NativeGenerateResult(finishReason = "error", error = "Malformed native stats JSON")
+        val parsedToolCalls = (obj["tool_calls"] as? List<*>)
+            ?.mapNotNull { entry ->
+                val map = entry as? Map<String, Any?> ?: return@mapNotNull null
+                val name = (map["name"] as? String)?.trim().orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                NativeToolCall(
+                    id = (map["id"] as? String)?.ifBlank { null } ?: "call_${name}",
+                    name = name,
+                    argumentsJson = (map["arguments"] as? String).orEmpty().ifBlank { "{}" },
+                )
+            }
+            .orEmpty()
         return NativeGenerateResult(
             promptTokens = (obj["prompt_tokens"] as? Number)?.toInt() ?: 0,
             reusedKvTokens = (obj["reused_kv_tokens"] as? Number)?.toInt() ?: 0,
@@ -376,6 +479,7 @@ class ChatRuntimeCoordinator(
             decodeExpertCacheMisses = (obj["decode_expert_cache_misses"] as? Number)?.toLong() ?: 0L,
             decodeExpertDiskReadBytes = (obj["decode_expert_disk_read_bytes"] as? Number)?.toLong() ?: 0L,
             finishReason = (obj["finish_reason"] as? String).orEmpty(),
+            toolCalls = parsedToolCalls,
             checkpointSaved = obj["checkpoint_saved"] as? Boolean ?: false,
             error = (obj["error"] as? String).orEmpty(),
         )

@@ -25,9 +25,12 @@ import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
 import kotlin.math.roundToInt
 import com.atlas3d.inkling.mobile.monetization.MonetizationProvider
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
+import com.atlas3d.inkling.mobile.runtime.ChatWireMessage
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
 import com.atlas3d.inkling.mobile.runtime.InklingNativeBridge
+import com.atlas3d.inkling.mobile.runtime.NativeGenerateResult
 import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
+import com.atlas3d.inkling.mobile.runtime.WebSearchTool
 import com.atlas3d.inkling.mobile.service.InklingInferenceService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +41,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class MainUiState(
@@ -54,6 +60,7 @@ data class MainUiState(
     val activeConversationId: String = "",
     val composerText: String = "",
     val pendingAttachmentUri: String? = null,
+    val webSearchEnabled: Boolean = true,
     val isGenerating: Boolean = false,
     val liveTokensPerSec: Double? = null,
     val hardwareSummary: String = "Preview Shell · Engine Pending",
@@ -84,6 +91,7 @@ class MainViewModel(
     )
     private val checkpointDetector = LocalCheckpointDetector()
     private val runtimeCoordinator: ChatRuntimeCoordinator = RuntimeSessionStore.getOrCreate()
+    private val webSearchTool = WebSearchTool()
     private val downloadManager = ModelDownloadManager(
         modelsDir = modelsDir,
         spec = ModelCatalog.PrimaryModel,
@@ -542,6 +550,10 @@ class MainViewModel(
         persistConversationUpdate(updated)
     }
 
+    fun setWebSearchEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(webSearchEnabled = enabled) }
+    }
+
     fun selectConversation(conversationId: String) {
         if (_uiState.value.isGenerating) return
         val list = _uiState.value.conversations
@@ -657,12 +669,25 @@ class MainViewModel(
             )
         }
 
-        val chatHistory = (conv.messages + userMsg)
-            .filterNot { it.text.startsWith("[UI Preview") || it.text.startsWith("[Native Inference Error]") }
-            .map { msg ->
-                val role = if (msg.role == ChatRole.USER) "user" else "assistant"
-                role to msg.text
+        val webEnabled = state.webSearchEnabled
+        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val baseWireMessages = buildList {
+            if (webEnabled) {
+                add(
+                    ChatWireMessage(
+                        role = "system",
+                        content = WebSearchTool.buildSystemPrompt(todayIso),
+                    )
+                )
             }
+            (conv.messages + userMsg)
+                .filterNot { it.text.startsWith("[UI Preview") || it.text.startsWith("[Native Inference Error]") }
+                .forEach { msg ->
+                    val role = if (msg.role == ChatRole.USER) "user" else "assistant"
+                    add(ChatWireMessage(role = role, content = msg.text))
+                }
+        }
+        val toolsJson = if (webEnabled) WebSearchTool.TOOLS_SCHEMA_JSON else ""
         val maxNewTokens = (conv.thinkingMode.maxReasoningTokens + 512).coerceIn(128, 2048)
         val ckptFile = conv.kvCheckpointPath?.let(::File) ?: File(ckptDir, "${conv.id}.ingckpt")
 
@@ -670,41 +695,112 @@ class MainViewModel(
         generationJob = viewModelScope.launch(Dispatchers.IO) {
             val contentBuf = StringBuilder()
             val reasoningBuf = StringBuilder()
+            val searchedQueries = mutableListOf<String>()
+            val turnMessages = baseWireMessages.toMutableList()
             var lastLiveTokS = 0.0
+            var totalGeneratedTokens = 0
+            var firstRoundReusedKv = 0
+            var lastRoundRes = NativeGenerateResult()
+            val maxToolRounds = if (webEnabled) 2 else 1
 
-            val res = runCatching {
-                runtimeCoordinator.generateChatStreaming(
-                    messages = chatHistory,
-                    thinkingMode = conv.thinkingMode,
-                    maxNewTokens = maxNewTokens,
-                    temperature = 0.0f,
-                    kvCkptFile = ckptFile,
-                    shouldCancel = cancelRequested::get,
-                ) { reasoningDelta, contentDelta, liveTokS ->
-                    if (reasoningDelta.isNotEmpty()) reasoningBuf.append(reasoningDelta)
-                    if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
-                    if (liveTokS > 0.0) lastLiveTokS = liveTokS
+            for (round in 1..maxToolRounds) {
+                if (cancelRequested.get()) {
+                    lastRoundRes = lastRoundRes.copy(finishReason = "canceled")
+                    break
+                }
+                contentBuf.setLength(0)
+                val roundRes = runCatching {
+                    runtimeCoordinator.generateChatStreamingWithTools(
+                        messages = turnMessages,
+                        toolsJson = toolsJson,
+                        thinkingMode = conv.thinkingMode,
+                        maxNewTokens = maxNewTokens,
+                        temperature = 0.0f,
+                        kvCkptFile = ckptFile,
+                        shouldCancel = cancelRequested::get,
+                    ) { reasoningDelta, contentDelta, liveTokS ->
+                        if (reasoningDelta.isNotEmpty()) reasoningBuf.append(reasoningDelta)
+                        if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
+                        if (liveTokS > 0.0) lastLiveTokS = liveTokS
 
-                    val liveSummary = buildLiveThinkingSummary(
-                        mode = conv.thinkingMode,
-                        reasoningText = reasoningBuf.toString(),
-                        attachmentNote = attachmentNote,
-                    )
-                    updateStreamingMessage(
-                        conversationId = conv.id,
-                        messageId = assistantMsgId,
-                        text = contentBuf.toString(),
-                        thinkingSummary = liveSummary,
-                        liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                        val liveSummary = buildLiveThinkingSummary(
+                            mode = conv.thinkingMode,
+                            reasoningText = reasoningBuf.toString(),
+                            attachmentNote = attachmentNote,
+                        )
+                        updateStreamingMessage(
+                            conversationId = conv.id,
+                            messageId = assistantMsgId,
+                            text = contentBuf.toString(),
+                            thinkingSummary = liveSummary,
+                            liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                        )
+                    }
+                }.getOrElse { ex ->
+                    NativeGenerateResult(
+                        finishReason = "error",
+                        error = ex.message ?: "Native inference exception",
                     )
                 }
-            }.getOrElse { ex ->
-                com.atlas3d.inkling.mobile.runtime.NativeGenerateResult(
-                    finishReason = "error",
-                    error = ex.message ?: "Native inference exception",
+
+                lastRoundRes = roundRes
+                totalGeneratedTokens += roundRes.generatedTokens
+                if (round == 1) firstRoundReusedKv = roundRes.reusedKvTokens
+
+                if (roundRes.error.isNotBlank() || cancelRequested.get() || roundRes.toolCalls.isEmpty() || round >= maxToolRounds) {
+                    break
+                }
+
+                // Model invoked native host tool(s): execute locally on device and resume with tool result.
+                turnMessages.add(
+                    ChatWireMessage(
+                        role = "assistant",
+                        content = contentBuf.toString().takeIf { it.isNotEmpty() },
+                        toolCalls = roundRes.toolCalls,
+                    )
                 )
+                for (tc in roundRes.toolCalls) {
+                    if (cancelRequested.get()) break
+                    if (tc.name == WebSearchTool.TOOL_NAME) {
+                        val query = WebSearchTool.extractQueryFromArguments(tc.argumentsJson)
+                            .ifBlank { userMsg.text.trim().take(160) }
+                        searchedQueries.add(query)
+                        Log.i("InklingWebSearch", "tool_invoke id=${tc.id} query=\"$query\" args=${tc.argumentsJson}")
+                        updateStreamingMessage(
+                            conversationId = conv.id,
+                            messageId = assistantMsgId,
+                            text = "",
+                            thinkingSummary = "Searching web: \"$query\"...",
+                            liveTokPerSec = lastLiveTokS.takeIf { it > 0.0 },
+                        )
+                        val sr = webSearchTool.search(query)
+                        Log.i(
+                            "InklingWebSearch",
+                            "tool_result ok=${sr.ok} items=${sr.items.size} chars=${sr.formattedForModel.length} err=${sr.error}",
+                        )
+                        turnMessages.add(
+                            ChatWireMessage(
+                                role = "tool",
+                                name = tc.name,
+                                toolCallId = tc.id,
+                                content = sr.formattedForModel,
+                            )
+                        )
+                    } else {
+                        Log.w("InklingWebSearch", "unsupported_tool name=${tc.name}")
+                        turnMessages.add(
+                            ChatWireMessage(
+                                role = "tool",
+                                name = tc.name,
+                                toolCallId = tc.id,
+                                content = "Tool '${tc.name}' is not available on this host. Only '${WebSearchTool.TOOL_NAME}' is supported.",
+                            )
+                        )
+                    }
+                }
             }
 
+            val res = lastRoundRes
             InklingInferenceService.stop(appContext)
 
             val hasError = res.error.isNotBlank()
@@ -726,7 +822,11 @@ class MainViewModel(
                 val rSnippet = reasoningBuf.toString().trim().replace('\n', ' ').takeLast(96)
                 val rPart = if (rSnippet.isNotEmpty()) " · $rSnippet" else ""
                 val kvTag = if (res.kvLastFull) "4-slot KV" else "8-slot KV"
-                "${conv.thinkingMode.label} · ${res.generatedTokens} tok · reused ${res.reusedKvTokens} · $kvTag$attachmentNote$rPart"
+                val webPart = if (searchedQueries.isNotEmpty()) {
+                    " · Web: \"${searchedQueries.joinToString("; ").take(64)}\""
+                } else ""
+                val reportTokens = if (totalGeneratedTokens > 0) totalGeneratedTokens else res.generatedTokens
+                "${conv.thinkingMode.label} · $reportTokens tok · reused $firstRoundReusedKv · $kvTag$webPart$attachmentNote$rPart"
             }
 
             val savedCkptPath = if (!hasError && res.checkpointSaved && res.kvCursorPos > 0) {

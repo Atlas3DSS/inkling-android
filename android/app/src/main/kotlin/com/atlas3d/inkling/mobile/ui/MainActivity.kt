@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
                         onCaptureCameraBitmap = viewModel::attachCameraBitmap,
                         onClearAttachment = viewModel::clearAttachment,
                         onThinkingChange = viewModel::setThinkingMode,
+                        onToggleWebSearch = viewModel::setWebSearchEnabled,
                         onSelectConversation = viewModel::selectConversation,
                         onNewConversation = viewModel::createNewConversation,
                         onOpenModelSetup = viewModel::reopenModelSetup,

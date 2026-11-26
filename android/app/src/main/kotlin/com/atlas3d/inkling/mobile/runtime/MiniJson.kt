@@ -40,6 +40,43 @@ internal object MiniJson {
         append(']')
     }
 
+    fun encodeChatMessagesJson(messages: List<ChatWireMessage>): String = buildString {
+        append('[')
+        messages.forEachIndexed { idx, msg ->
+            if (idx > 0) append(',')
+            append("{\"role\":")
+            appendString(this, msg.role)
+            if (msg.content != null) {
+                append(",\"content\":")
+                appendString(this, msg.content)
+            }
+            if (!msg.name.isNullOrEmpty()) {
+                append(",\"name\":")
+                appendString(this, msg.name)
+            }
+            if (!msg.toolCallId.isNullOrEmpty()) {
+                append(",\"tool_call_id\":")
+                appendString(this, msg.toolCallId)
+            }
+            if (msg.toolCalls.isNotEmpty()) {
+                append(",\"tool_calls\":[")
+                msg.toolCalls.forEachIndexed { tIdx, tc ->
+                    if (tIdx > 0) append(',')
+                    append("{\"id\":")
+                    appendString(this, tc.id)
+                    append(",\"type\":\"function\",\"function\":{\"name\":")
+                    appendString(this, tc.name)
+                    append(",\"arguments\":")
+                    appendString(this, tc.argumentsJson.ifBlank { "{}" })
+                    append("}}")
+                }
+                append(']')
+            }
+            append('}')
+        }
+        append(']')
+    }
+
     fun parseObject(json: String): Map<String, Any?> {
         val p = Parser(json)
         val obj = p.readObject()

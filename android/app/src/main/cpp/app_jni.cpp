@@ -504,16 +504,15 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeResetConversat
   if (!session->closed.load()) session->state.reset();
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatStreaming(
+jstring generate_chat_streaming_impl(
     JNIEnv* env,
-    jobject,
     jlong handle,
-    jstring messages_json_j,
-    jstring thinking_effort_j,
+    const std::string& messages_str,
+    const std::string& tools_str,
+    const std::string& thinking_str,
     jint max_new_tokens,
     jfloat temperature,
-    jstring kv_ckpt_path_j,
+    const std::string& ckpt_str,
     jobject callback) {
   auto session = lookup_live_session(handle);
   if (!session) {
@@ -522,15 +521,19 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
     return java_string(env, err.dump());
   }
 
-  const std::string messages_str = jstr_to_cpp(env, messages_json_j);
-  const std::string thinking_str = jstr_to_cpp(env, thinking_effort_j);
-  const std::string ckpt_str = jstr_to_cpp(env, kv_ckpt_path_j);
-
   std::lock_guard<std::mutex> op_lock(session->op_mu);
   session->cancel_flag.store(false);
 
   try {
     const nlohmann::ordered_json messages = nlohmann::ordered_json::parse(messages_str);
+    nlohmann::ordered_json tools_json = nullptr;
+    const nlohmann::ordered_json* tools_ptr = nullptr;
+    if (!tools_str.empty()) {
+      tools_json = nlohmann::ordered_json::parse(tools_str);
+      if (tools_json.is_array() && !tools_json.empty()) {
+        tools_ptr = &tools_json;
+      }
+    }
     jmethodID on_delta_mid = nullptr;
     if (callback != nullptr) {
       jclass cb_cls = env->GetObjectClass(callback);
@@ -571,9 +574,16 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         [&](const ingine::text::Delta& d, double live_tok_s) -> bool {
           if (session->cancel_flag.load(std::memory_order_relaxed)) return false;
           if (!callback || !on_delta_mid) return true;
-          if (d.reasoning_content.empty() && d.content.empty()) return true;
+          std::string reason = d.reasoning_content;
+          if (reason.empty() && d.content.empty()) {
+            if (d.tool_call && d.tool_call->name && !d.tool_call->name->empty()) {
+              reason = "Calling " + *d.tool_call->name + "...";
+            } else {
+              return true;
+            }
+          }
 
-          jstring j_reason = java_string(env, d.reasoning_content);
+          jstring j_reason = java_string(env, reason);
           jstring j_content = java_string(env, d.content);
           const jboolean keep_going = env->CallBooleanMethod(
               callback, on_delta_mid, j_reason, j_content, static_cast<jdouble>(live_tok_s));
@@ -586,7 +596,17 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
           return (keep_going != JNI_FALSE) && !session->cancel_flag.load(std::memory_order_relaxed);
         },
         &session->cancel_flag,
-        ckpt_path);
+        ckpt_path,
+        tools_ptr);
+
+    nlohmann::json tool_calls_json = nlohmann::json::array();
+    for (const auto& tc : stats.tool_calls) {
+      tool_calls_json.push_back({
+          {"id", tc.id},
+          {"name", tc.name},
+          {"arguments", tc.arguments},
+      });
+    }
 
     set_last_error("");
     nlohmann::json res = {
@@ -625,6 +645,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"decode_expert_cache_misses", stats.decode_expert_cache_misses},
         {"decode_expert_disk_read_bytes", stats.decode_expert_disk_read_bytes},
         {"finish_reason", stats.finish_reason},
+        {"tool_calls", tool_calls_json},
         {"checkpoint_saved", stats.checkpoint_saved},
         {"error", ""},
     };
@@ -632,6 +653,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         ANDROID_LOG_INFO,
         "InklingNative",
         "gen_done prompt=%d reused=%d gen=%d prefill_ms=%.1f decode_ms=%.1f decode_tok_s=%.3f kv_pos=%d saved=%d "
+        "tools=%zu tool_calls=%zu finish=%s "
         "dec_stages_ms=[emb=%.1f,den=%.1f,att=%.1f,fet=%.1f,upl=%.1f,gpu=%.1f,unemb=%.1f,misc=%.1f] "
         "dec_cache=[hits=%llu,misses=%llu,read_bytes=%llu,res_bytes=%zu]",
         stats.prompt_tokens,
@@ -642,6 +664,9 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         stats.decode_tok_s,
         stats.kv_cursor_pos,
         stats.checkpoint_saved ? 1 : 0,
+        tools_ptr ? tools_ptr->size() : 0u,
+        stats.tool_calls.size(),
+        stats.finish_reason.c_str(),
         stats.decode_stage_embed_ms,
         stats.decode_stage_dense_ms,
         stats.decode_stage_attn_ms,
@@ -670,11 +695,59 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"backend", session->engine ? session->engine->backend_name() : ""},
         {"device", session->engine ? session->engine->device_name() : ""},
         {"finish_reason", "error"},
+        {"tool_calls", nlohmann::json::array()},
         {"checkpoint_saved", false},
         {"error", e.what()},
     };
     return java_string(env, err.dump());
   }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatStreaming(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jstring messages_json_j,
+    jstring thinking_effort_j,
+    jint max_new_tokens,
+    jfloat temperature,
+    jstring kv_ckpt_path_j,
+    jobject callback) {
+  return generate_chat_streaming_impl(
+      env,
+      handle,
+      jstr_to_cpp(env, messages_json_j),
+      "",
+      jstr_to_cpp(env, thinking_effort_j),
+      max_new_tokens,
+      temperature,
+      jstr_to_cpp(env, kv_ckpt_path_j),
+      callback);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatStreamingWithTools(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jstring messages_json_j,
+    jstring tools_json_j,
+    jstring thinking_effort_j,
+    jint max_new_tokens,
+    jfloat temperature,
+    jstring kv_ckpt_path_j,
+    jobject callback) {
+  return generate_chat_streaming_impl(
+      env,
+      handle,
+      jstr_to_cpp(env, messages_json_j),
+      jstr_to_cpp(env, tools_json_j),
+      jstr_to_cpp(env, thinking_effort_j),
+      max_new_tokens,
+      temperature,
+      jstr_to_cpp(env, kv_ckpt_path_j),
+      callback);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

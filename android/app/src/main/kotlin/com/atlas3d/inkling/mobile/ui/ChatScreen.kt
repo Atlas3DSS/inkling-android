@@ -106,6 +106,7 @@ fun ChatScreen(
     onCaptureCameraBitmap: (Bitmap?) -> Unit,
     onClearAttachment: () -> Unit,
     onThinkingChange: (ThinkingMode) -> Unit,
+    onToggleWebSearch: (Boolean) -> Unit,
     onSelectConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
     onOpenModelSetup: () -> Unit,
@@ -337,8 +338,10 @@ fun ChatScreen(
                     HorizontalDivider(color = AtlasColors.LightGreyDivider)
                     ThinkingAndAttachmentRow(
                         thinkingMode = uiState.thinkingMode,
+                        webSearchEnabled = uiState.webSearchEnabled,
                         pendingAttachmentUri = uiState.pendingAttachmentUri,
                         onThinkingChange = onThinkingChange,
+                        onToggleWebSearch = onToggleWebSearch,
                         onClearAttachment = onClearAttachment,
                     )
                     ComposerBar(
@@ -538,8 +541,10 @@ private fun EmptyChatPrompt(
 @Composable
 private fun ThinkingAndAttachmentRow(
     thinkingMode: ThinkingMode,
+    webSearchEnabled: Boolean,
     pendingAttachmentUri: String?,
     onThinkingChange: (ThinkingMode) -> Unit,
+    onToggleWebSearch: (Boolean) -> Unit,
     onClearAttachment: () -> Unit,
 ) {
     Row(
@@ -576,27 +581,47 @@ private fun ThinkingAndAttachmentRow(
             }
         }
 
-        if (pendingAttachmentUri != null) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Surface(
-                color = Color(0xFFE5ECEF),
+                color = if (webSearchEnabled) Color(0xFFE9F3D8) else AtlasColors.LightSurface,
                 shape = RoundedCornerShape(999.dp),
+                border = if (webSearchEnabled) BorderStroke(1.dp, AtlasColors.LimePrimary) else null,
+                modifier = Modifier.clickable { onToggleWebSearch(!webSearchEnabled) },
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                Text(
+                    text = if (webSearchEnabled) "Web: On" else "Web: Off",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (webSearchEnabled) AtlasColors.GreenDark else AtlasColors.TextSecondary,
+                    fontWeight = if (webSearchEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
+            if (pendingAttachmentUri != null) {
+                Surface(
+                    color = Color(0xFFE5ECEF),
+                    shape = RoundedCornerShape(999.dp),
                 ) {
-                    Text(
-                        text = "Image attached",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AtlasColors.BlueSteel,
-                    )
-                    IconButton(onClick = onClearAttachment, modifier = Modifier.size(20.dp)) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = "Remove image",
-                            modifier = Modifier.size(14.dp),
-                            tint = AtlasColors.BlueSteel,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    ) {
+                        Text(
+                            text = "Image",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AtlasColors.BlueSteel,
                         )
+                        IconButton(onClick = onClearAttachment, modifier = Modifier.size(20.dp)) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Remove image",
+                                modifier = Modifier.size(14.dp),
+                                tint = AtlasColors.BlueSteel,
+                            )
+                        }
                     }
                 }
             }

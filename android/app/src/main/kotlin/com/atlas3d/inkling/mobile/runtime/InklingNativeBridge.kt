@@ -132,6 +132,31 @@ object InklingNativeBridge {
         )
     }
 
+    fun generateChatStreamingWithTools(
+        handle: Long,
+        messagesJson: String,
+        toolsJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback?,
+    ): String {
+        if (!loaded || handle == 0L) {
+            return """{"error":"native inference session unavailable","generated_tokens":0,"checkpoint_saved":false}"""
+        }
+        return nativeGenerateChatStreamingWithTools(
+            handle,
+            messagesJson,
+            toolsJson,
+            thinkingEffort,
+            maxNewTokens,
+            temperature,
+            kvCkptPath,
+            callback,
+        )
+    }
+
     fun getLastError(): String {
         if (!loaded) return "native library not loaded"
         return nativeGetLastError()
@@ -165,6 +190,16 @@ object InklingNativeBridge {
     private external fun nativeGenerateChatStreaming(
         handle: Long,
         messagesJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback?,
+    ): String
+    private external fun nativeGenerateChatStreamingWithTools(
+        handle: Long,
+        messagesJson: String,
+        toolsJson: String,
         thinkingEffort: String,
         maxNewTokens: Int,
         temperature: Float,

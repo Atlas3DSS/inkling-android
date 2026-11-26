@@ -17,13 +17,16 @@ import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.data.FsVerityFileProbe
 import com.atlas3d.inkling.mobile.data.VerifiedPackageReceiptStore
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
+import com.atlas3d.inkling.mobile.runtime.ChatWireMessage
 import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.MiniJson
 import com.atlas3d.inkling.mobile.runtime.ModelLoadProgressCallback
 import com.atlas3d.inkling.mobile.runtime.NativeInferenceRuntime
+import com.atlas3d.inkling.mobile.runtime.NativeToolCall
 import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
 import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
+import com.atlas3d.inkling.mobile.runtime.WebSearchTool
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -865,6 +868,113 @@ class AppCoreUnitTest {
             assertFalse(store.sealAndWriteReceipt(modelDir, privateRoot, 1L, 5000L, pkgSha).sealed)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun webSearchToolParsesWikipediaAndNewsRssOverLocalHttpAndEncodesNativeToolWireMessages() {
+        val wikiPayload = """
+            {"query":{"pages":{"79597307":{"pageid":79597307,"title":"2025 World Series","index":1,"extract":"The 2025 World Series was won by the Los Angeles Dodgers over the Toronto Blue Jays in seven games."}}}}
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val rssPayload = """
+            <?xml version="1.0" encoding="UTF-8"?><rss><channel><item><title>Dodgers win 2025 World Series in Game 7</title><link>https://example.org/ws</link><pubDate>Sun, 02 Nov 2025 04:00:00 GMT</pubDate><source>MLB</source></item></channel></rss>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val wikiServer = startHttpServer(wikiPayload)
+        val rssServer = startHttpServer(rssPayload)
+        try {
+            val tool = WebSearchTool(
+                wikipediaApiBase = "http://127.0.0.1:${wikiServer.port}/w/api.php",
+                newsRssBase = "http://127.0.0.1:${rssServer.port}/rss/search",
+            )
+            assertEquals("2025 World Series winner", WebSearchTool.extractQueryFromArguments("""{"query":"2025 World Series winner"}"""))
+            val res = tool.search("2025 World Series winner")
+            assertTrue(res.ok)
+            assertEquals(2, res.items.size)
+            assertTrue(res.formattedForModel.contains("Los Angeles Dodgers"))
+            assertTrue(res.formattedForModel.contains("Toronto Blue Jays"))
+            assertTrue(res.formattedForModel.contains("Dodgers win 2025 World Series"))
+            assertTrue(WebSearchTool.buildSystemPrompt("2026-11-26").contains("2026-11-26"))
+            assertTrue(WebSearchTool.TOOLS_SCHEMA_JSON.contains("\"name\":\"web_search\""))
+
+            val wireJson = MiniJson.encodeChatMessagesJson(
+                listOf(
+                    ChatWireMessage(role = "system", content = WebSearchTool.buildSystemPrompt("2026-11-26")),
+                    ChatWireMessage(role = "user", content = "who won the world series last year"),
+                    ChatWireMessage(
+                        role = "assistant",
+                        toolCalls = listOf(NativeToolCall("call_1", "web_search", """{"query":"2025 World Series winner"}""")),
+                    ),
+                    ChatWireMessage(role = "tool", name = "web_search", toolCallId = "call_1", content = res.formattedForModel),
+                )
+            )
+            assertTrue(wireJson.contains("\"tool_calls\""))
+            assertTrue(wireJson.contains("\"tool_call_id\":\"call_1\""))
+            assertTrue(wireJson.contains("\"name\":\"web_search\""))
+        } finally {
+            wikiServer.close()
+            rssServer.close()
+        }
+    }
+
+    @Test
+    fun chatRuntimeCoordinatorParsesNativeToolCallsAndForwardsToolsSchema() {
+        val dir = Files.createTempDirectory("atlas_toolcall_coord_test").toFile()
+        var capturedToolsJson = ""
+        var capturedMessagesJson = ""
+        val fakeRuntime = object : InferenceRuntime {
+            override val isNativeLoaded = true
+            override fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int) = 7L
+            override fun destroySession(handle: Long) {}
+            override fun cancelGeneration(handle: Long) {}
+            override fun resetConversation(handle: Long) {}
+            override fun generateChatStreaming(
+                handle: Long,
+                messagesJson: String,
+                thinkingEffort: String,
+                maxNewTokens: Int,
+                temperature: Float,
+                kvCkptPath: String,
+                callback: TokenStreamCallback,
+            ) = """{"generated_tokens":0,"finish_reason":"stop","error":""}"""
+
+            override fun generateChatStreamingWithTools(
+                handle: Long,
+                messagesJson: String,
+                toolsJson: String,
+                thinkingEffort: String,
+                maxNewTokens: Int,
+                temperature: Float,
+                kvCkptPath: String,
+                callback: TokenStreamCallback,
+            ): String {
+                capturedMessagesJson = messagesJson
+                capturedToolsJson = toolsJson
+                return """{"prompt_tokens":95,"reused_kv_tokens":0,"generated_tokens":18,"decode_tok_s":4.1,"finish_reason":"tool_calls","tool_calls":[{"id":"call_abc","name":"web_search","arguments":"{\"query\":\"2025 World Series winner\"}"}],"checkpoint_saved":true,"error":""}"""
+            }
+
+            override fun getLastError() = ""
+        }
+        try {
+            val coord = ChatRuntimeCoordinator(fakeRuntime)
+            assertTrue(coord.openSession(dir).ok)
+            val res = coord.generateChatStreamingWithTools(
+                messages = listOf(
+                    ChatWireMessage(role = "system", content = WebSearchTool.buildSystemPrompt("2026-11-26")),
+                    ChatWireMessage(role = "user", content = "who won the world series last year"),
+                ),
+                toolsJson = WebSearchTool.TOOLS_SCHEMA_JSON,
+                thinkingMode = ThinkingMode.OFF,
+            ) { _, _, _ -> }
+            assertEquals("tool_calls", res.finishReason)
+            assertEquals(1, res.toolCalls.size)
+            assertEquals("call_abc", res.toolCalls[0].id)
+            assertEquals("web_search", res.toolCalls[0].name)
+            assertEquals("2025 World Series winner", WebSearchTool.extractQueryFromArguments(res.toolCalls[0].argumentsJson))
+            assertTrue(capturedToolsJson.contains("\"web_search\""))
+            assertTrue(capturedMessagesJson.contains("who won the world series last year"))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }
