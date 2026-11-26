@@ -1,8 +1,16 @@
 package com.atlas3d.inkling.mobile.runtime
 
 /**
- * Safe JNI gateway to libinkling_app_jni.so (device probe + native SHA-256 verification).
- * Inference execution and genuine KV checkpointing will bind here when runtime inference is wired.
+ * Callback invoked from native C++ on each decoded delta during `nativeGenerateChatStreaming`.
+ * Return `false` to cancel generation early.
+ */
+fun interface TokenStreamCallback {
+    fun onDelta(reasoningDelta: String, contentDelta: String, liveTokensPerSec: Double): Boolean
+}
+
+/**
+ * Safe JNI gateway to `libinkling_app_jni.so` (device probe, native SHA-256 verification,
+ * checkpoint inspection, and live Vulkan + KleidiAI `ingine_portable` streaming sessions).
  */
 object InklingNativeBridge {
     private val loaded: Boolean = runCatching {
@@ -24,6 +32,88 @@ object InklingNativeBridge {
         return nativeSha256FileHex(path).takeIf { it.length == 64 }
     }
 
+    fun inspectModelDirJson(modelDir: String): String {
+        if (!loaded) {
+            return """{"valid":false,"error":"native library not loaded on JVM host","total_weight_bytes":0,"exl3_layers":0}"""
+        }
+        return nativeInspectModelDirJson(modelDir)
+    }
+
+    fun createSession(
+        modelDir: String,
+        maxCtx: Int = 2048,
+        expertCacheMb: Int = 512,
+        kvLastFull: Boolean = true,
+        kvFormat: Int = 1,
+    ): Long {
+        if (!loaded) return 0L
+        return nativeCreateSession(modelDir, maxCtx, expertCacheMb, kvLastFull, kvFormat)
+    }
+
+    fun destroySession(handle: Long) {
+        if (!loaded || handle == 0L) return
+        nativeDestroySession(handle)
+    }
+
+    fun cancelGeneration(handle: Long) {
+        if (!loaded || handle == 0L) return
+        nativeCancelGeneration(handle)
+    }
+
+    fun resetConversation(handle: Long) {
+        if (!loaded || handle == 0L) return
+        nativeResetConversation(handle)
+    }
+
+    fun generateChatStreaming(
+        handle: Long,
+        messagesJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback?,
+    ): String {
+        if (!loaded || handle == 0L) {
+            return """{"error":"native inference session unavailable","generated_tokens":0,"checkpoint_saved":false}"""
+        }
+        return nativeGenerateChatStreaming(
+            handle,
+            messagesJson,
+            thinkingEffort,
+            maxNewTokens,
+            temperature,
+            kvCkptPath,
+            callback,
+        )
+    }
+
+    fun getLastError(): String {
+        if (!loaded) return "native library not loaded"
+        return nativeGetLastError()
+    }
+
     private external fun nativeProbeDeviceJson(workDir: String, ufsMb: Int): String
     private external fun nativeSha256FileHex(path: String): String
+    private external fun nativeInspectModelDirJson(modelDir: String): String
+    private external fun nativeCreateSession(
+        modelDir: String,
+        maxCtx: Int,
+        expertCacheMb: Int,
+        kvLastFull: Boolean,
+        kvFormat: Int,
+    ): Long
+    private external fun nativeDestroySession(handle: Long)
+    private external fun nativeCancelGeneration(handle: Long)
+    private external fun nativeResetConversation(handle: Long)
+    private external fun nativeGenerateChatStreaming(
+        handle: Long,
+        messagesJson: String,
+        thinkingEffort: String,
+        maxNewTokens: Int,
+        temperature: Float,
+        kvCkptPath: String,
+        callback: TokenStreamCallback?,
+    ): String
+    private external fun nativeGetLastError(): String
 }

@@ -5,11 +5,17 @@ import com.atlas3d.inkling.mobile.data.ChatRole
 import com.atlas3d.inkling.mobile.data.ConversationRecord
 import com.atlas3d.inkling.mobile.data.ConversationStore
 import com.atlas3d.inkling.mobile.data.ConversationStoreSnapshot
+import com.atlas3d.inkling.mobile.data.LocalCheckpointDetector
+import com.atlas3d.inkling.mobile.data.LocalCheckpointResult
 import com.atlas3d.inkling.mobile.data.ModelAvailability
 import com.atlas3d.inkling.mobile.data.ModelCatalog
 import com.atlas3d.inkling.mobile.data.ModelDownloadManager
 import com.atlas3d.inkling.mobile.data.ModelSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
+import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
+import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
+import com.atlas3d.inkling.mobile.runtime.MiniJson
+import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -370,5 +376,152 @@ class AppCoreUnitTest {
         assertEquals(ThinkingMode.OFF, ThinkingMode.fromName("off"))
         assertEquals(ThinkingMode.LOW, ThinkingMode.fromName("unknown"))
         assertNotNull(ThinkingMode.MEDIUM.label)
+    }
+
+    @Test
+    fun localCheckpointDetectorRejectsPartialOrOneByteAndAcceptsVerifiedDir() {
+        val root = Files.createTempDirectory("atlas_ckpt_detect_test").toFile()
+        try {
+            val emptyModels = File(root, "empty_models").apply { mkdirs() }
+            val detectorReject = LocalCheckpointDetector { dir ->
+                """{"valid":true,"total_weight_bytes":9160000000,"exl3_layers":24,"exl3_2_count":28,"exl3_3_count":20,"error":""}"""
+            }
+            assertTrue(detectorReject.scan(listOf(emptyModels)) is LocalCheckpointResult.NoneFound)
+
+            // 1-byte truncated files must fail before native accept
+            val oneByteDir = File(root, "one_byte_dir").apply { mkdirs() }
+            LocalCheckpointDetector.REQUIRED_FILES.forEach { File(oneByteDir, it).writeBytes(byteArrayOf(0x41)) }
+            val oneByteRes = detectorReject.inspectDir(oneByteDir)
+            assertTrue(oneByteRes is LocalCheckpointResult.Rejected)
+
+            // Native structural failure rejects cleanly even if files are > 16 bytes
+            val incompleteNativeDir = File(root, "bad_native_dir").apply { mkdirs() }
+            LocalCheckpointDetector.REQUIRED_FILES.forEach { File(incompleteNativeDir, it).writeText("{\"dummy\":\"0123456789abcdef\"}") }
+            val detectorFailNative = LocalCheckpointDetector { _ ->
+                """{"valid":false,"error":"missing model shard","total_weight_bytes":0,"exl3_layers":0}"""
+            }
+            assertTrue(detectorFailNative.inspectDir(incompleteNativeDir) is LocalCheckpointResult.Rejected)
+
+            // Complete validated checkpoint directory yields Ready + 64-hex fingerprint
+            val verifiedRes = detectorReject.scan(listOf(File(root, "missing"), incompleteNativeDir))
+            assertTrue(verifiedRes is LocalCheckpointResult.Verified)
+            val v = verifiedRes as LocalCheckpointResult.Verified
+            assertEquals(incompleteNativeDir.absolutePath, v.modelDir.absolutePath)
+            assertEquals(9_160_000_000L, v.totalWeightBytes)
+            assertEquals(24, v.exl3Layers)
+            assertTrue(ModelSpec.isValidSha256Hex(v.fingerprintSha256Hex))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chatRuntimeCoordinatorStreamsTokensPersistsKvAndHandlesCancelAndPreviewGuard() {
+        val root = Files.createTempDirectory("atlas_runtime_coord_test").toFile()
+        try {
+            var cancelCalled = false
+            var resetCalled = false
+            var destroyedHandle = 0L
+            var lastMessagesJson = ""
+            var lastThinkingEffort = ""
+
+            val fakeRuntime = object : InferenceRuntime {
+                override val isNativeLoaded: Boolean = true
+                override fun createSession(
+                    modelDir: String,
+                    maxCtx: Int,
+                    expertCacheMb: Int,
+                    kvLastFull: Boolean,
+                    kvFormat: Int,
+                ): Long = 0x1234L
+
+                override fun destroySession(handle: Long) {
+                    destroyedHandle = handle
+                }
+
+                override fun cancelGeneration(handle: Long) {
+                    cancelCalled = (handle == 0x1234L)
+                }
+
+                override fun resetConversation(handle: Long) {
+                    resetCalled = (handle == 0x1234L)
+                }
+
+                override fun generateChatStreaming(
+                    handle: Long,
+                    messagesJson: String,
+                    thinkingEffort: String,
+                    maxNewTokens: Int,
+                    temperature: Float,
+                    kvCkptPath: String,
+                    callback: TokenStreamCallback,
+                ): String {
+                    lastMessagesJson = messagesJson
+                    lastThinkingEffort = thinkingEffort
+                    callback.onDelta("step1 ", "", 12.5)
+                    callback.onDelta("", "Hello", 14.2)
+                    callback.onDelta("", " world!", 15.8)
+                    return """{"prompt_tokens":18,"reused_kv_tokens":6,"generated_tokens":3,"prefill_ms":40.0,"decode_ms":190.0,"decode_tok_s":15.8,"kv_cursor_pos":20,"kv_last_full":true,"kv_format":"fp8","backend":"vulkan","device":"Adreno 750","finish_reason":"stop","checkpoint_saved":true,"error":""}"""
+                }
+
+                override fun getLastError(): String = ""
+            }
+
+            // Unloaded / no session stays strictly unready (preview guard)
+            val unloadedCoordinator = ChatRuntimeCoordinator(object : InferenceRuntime {
+                override val isNativeLoaded: Boolean = false
+                override fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int): Long = 0L
+                override fun destroySession(handle: Long) {}
+                override fun cancelGeneration(handle: Long) {}
+                override fun resetConversation(handle: Long) {}
+                override fun generateChatStreaming(handle: Long, messagesJson: String, thinkingEffort: String, maxNewTokens: Int, temperature: Float, kvCkptPath: String, callback: TokenStreamCallback): String = "{}"
+                override fun getLastError(): String = "unloaded"
+            })
+            assertFalse(unloadedCoordinator.openSession(root).ok)
+            assertFalse(unloadedCoordinator.isSessionReady)
+
+            // Active wired session streams deltas, reports tok/s, saves INGCKPT1 cursor, and supports cancel/reset
+            val coordinator = ChatRuntimeCoordinator(fakeRuntime)
+            val openRes = coordinator.openSession(root)
+            assertTrue(openRes.ok)
+            assertTrue(coordinator.isSessionReady)
+
+            val streamedReasoning = StringBuilder()
+            val streamedContent = StringBuilder()
+            val tpsSamples = mutableListOf<Double>()
+            val genRes = coordinator.generateChatStreaming(
+                messages = listOf("user" to "Hi\nthere"),
+                thinkingMode = ThinkingMode.MEDIUM,
+                maxNewTokens = 64,
+                temperature = 0.0f,
+                kvCkptFile = File(root, "conv.ingckpt"),
+            ) { r, c, tps ->
+                streamedReasoning.append(r)
+                streamedContent.append(c)
+                tpsSamples.add(tps)
+            }
+
+            assertEquals("medium", lastThinkingEffort)
+            assertTrue(lastMessagesJson.contains("Hi\\nthere"))
+            assertEquals("step1 ", streamedReasoning.toString())
+            assertEquals("Hello world!", streamedContent.toString())
+            assertEquals(listOf(12.5, 14.2, 15.8), tpsSamples)
+            assertEquals(20, genRes.kvCursorPos)
+            assertEquals(6, genRes.reusedKvTokens)
+            assertTrue(genRes.checkpointSaved)
+            assertTrue(genRes.kvLastFull)
+            assertEquals("vulkan", genRes.backend)
+
+            coordinator.cancelGeneration()
+            coordinator.resetConversation()
+            coordinator.closeSession()
+            assertTrue(cancelCalled)
+            assertTrue(resetCalled)
+            assertEquals(0x1234L, destroyedHandle)
+            assertFalse(coordinator.isSessionReady)
+            assertTrue((MiniJson.parseObject("""{"k":42}""")["k"] as Number).toInt() == 42)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

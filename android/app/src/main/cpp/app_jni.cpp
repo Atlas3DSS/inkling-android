@@ -1,13 +1,42 @@
 #include "inkling/probe.h"
 #include "inkling/sha256.h"
+#include "core/exl3_checkpoint.h"
+#include "portable/portable_model.h"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
 #include <fcntl.h>
 #include <jni.h>
-#include <string>
 #include <unistd.h>
 
+namespace fs = std::filesystem;
+
 namespace {
+
+std::mutex g_error_mu;
+std::string g_last_error;
+
+void set_last_error(const std::string& msg) {
+  std::lock_guard<std::mutex> lock(g_error_mu);
+  g_last_error = msg;
+}
+
+std::string get_last_error() {
+  std::lock_guard<std::mutex> lock(g_error_mu);
+  return g_last_error;
+}
 
 std::string jstr_to_cpp(JNIEnv* env, jstring s) {
   if (!s) return "";
@@ -15,6 +44,52 @@ std::string jstr_to_cpp(JNIEnv* env, jstring s) {
   std::string out = p ? p : "";
   if (p) env->ReleaseStringUTFChars(s, p);
   return out;
+}
+
+struct PortableSessionHandle {
+  std::unique_ptr<ingine::portable::PortableEngine> engine;
+  ingine::portable::PortableState state;
+  std::atomic<bool> cancel_flag{false};
+  std::mutex op_mu;
+};
+
+std::mutex g_sessions_mu;
+std::unordered_set<PortableSessionHandle*> g_live_sessions;
+
+PortableSessionHandle* lookup_live_session(jlong handle) {
+  if (handle == 0) return nullptr;
+  auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
+  std::lock_guard<std::mutex> lock(g_sessions_mu);
+  return g_live_sessions.count(ptr) != 0u ? ptr : nullptr;
+}
+
+const char* kv_format_name(ingine::portable::PortableKvFormat f) {
+  switch (f) {
+    case ingine::portable::PortableKvFormat::Act: return "act";
+    case ingine::portable::PortableKvFormat::Fp8: return "fp8";
+    case ingine::portable::PortableKvFormat::Q4_0: return "q4_0";
+  }
+  return "fp8";
+}
+
+ingine::portable::PortableKvFormat parse_kv_format_int(jint fmt) {
+  switch (fmt) {
+    case 0: return ingine::portable::PortableKvFormat::Act;
+    case 2: return ingine::portable::PortableKvFormat::Q4_0;
+    case 1:
+    default: return ingine::portable::PortableKvFormat::Fp8;
+  }
+}
+
+nlohmann::json build_inspect_error(const std::string& model_dir, const std::string& err) {
+  set_last_error(err);
+  return {
+      {"valid", false},
+      {"error", err},
+      {"model_dir", model_dir},
+      {"total_weight_bytes", 0},
+      {"exl3_layers", 0},
+  };
 }
 
 }  // namespace
@@ -45,4 +120,273 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeSha256FileHex(
   if (!ok) return env->NewStringUTF("");
   const std::string hex = inkling::digest_to_hex(digest);
   return env->NewStringUTF(hex.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeInspectModelDirJson(
+    JNIEnv* env, jobject, jstring model_dir_j) {
+  const std::string model_dir_str = jstr_to_cpp(env, model_dir_j);
+  try {
+    if (model_dir_str.empty()) {
+      return env->NewStringUTF(build_inspect_error(model_dir_str, "empty model_dir").dump().c_str());
+    }
+    const fs::path dir(model_dir_str);
+    if (!fs::is_directory(dir)) {
+      return env->NewStringUTF(build_inspect_error(model_dir_str, "model_dir does not exist").dump().c_str());
+    }
+    static const char* kRequired[] = {
+        "config.json",
+        "hf_quant_config.json",
+        "model.safetensors.index.json",
+        "tokenizer.json",
+        "chat_template.jinja",
+    };
+    for (const char* req : kRequired) {
+      const fs::path p = dir / req;
+      if (!fs::is_regular_file(p) || fs::file_size(p) < 16u) {
+        return env->NewStringUTF(
+            build_inspect_error(model_dir_str, std::string("missing or invalid required file: ") + req).dump().c_str());
+      }
+    }
+
+    {
+      std::ifstream cin(dir / "config.json", std::ios::binary);
+      const nlohmann::json jcfg = nlohmann::json::parse(cin);
+      const nlohmann::json& tcfg = jcfg.contains("text_config") ? jcfg.at("text_config") : jcfg;
+      if (tcfg.at("hidden_size").get<int>() != ingine::model::HIDDEN ||
+          tcfg.at("intermediate_size").get<int>() != ingine::model::INTER ||
+          tcfg.at("num_hidden_layers").get<int>() != ingine::model::LAYERS ||
+          tcfg.at("n_routed_experts").get<int>() != ingine::model::EXPERTS) {
+        return env->NewStringUTF(
+            build_inspect_error(model_dir_str, "config.json dimensions do not match Inkling-2-Mini").dump().c_str());
+      }
+    }
+
+    const ingine::model::Exl3CheckpointSummary summary = ingine::model::inspect_exl3_checkpoint_dir(dir);
+    if (summary.num_layers != ingine::model::LAYERS || summary.hidden_size != ingine::model::HIDDEN ||
+        summary.inter_size != ingine::model::INTER || summary.num_experts != ingine::model::EXPERTS) {
+      return env->NewStringUTF(
+          build_inspect_error(model_dir_str, "checkpoint architecture mismatch").dump().c_str());
+    }
+    const int exl3_tensors = summary.exl3_2_count + summary.exl3_3_count;
+    if (exl3_tensors < ingine::model::LAYERS * 2 || summary.total_payload_bytes == 0u) {
+      return env->NewStringUTF(
+          build_inspect_error(model_dir_str, "checkpoint missing expected EXL3 layers or payload").dump().c_str());
+    }
+
+    set_last_error("");
+    nlohmann::json ok_json = {
+        {"valid", true},
+        {"error", ""},
+        {"model_dir", model_dir_str},
+        {"model_type", summary.model_type},
+        {"num_layers", summary.num_layers},
+        {"num_experts", summary.num_experts},
+        {"exl3_layers", summary.num_layers},
+        {"exl3_2_count", summary.exl3_2_count},
+        {"exl3_3_count", summary.exl3_3_count},
+        {"fp8_row_count", summary.fp8_row_count},
+        {"q4_0_count", summary.q4_0_count},
+        {"dense_core_bytes", summary.dense_core_bytes},
+        {"moe_experts_bytes", summary.moe_experts_bytes},
+        {"total_weight_bytes", summary.total_payload_bytes},
+        {"max_single_expert_bytes", summary.max_single_expert_bytes},
+    };
+    return env->NewStringUTF(ok_json.dump().c_str());
+  } catch (const std::exception& e) {
+    return env->NewStringUTF(build_inspect_error(model_dir_str, e.what()).dump().c_str());
+  }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSession(
+    JNIEnv* env,
+    jobject,
+    jstring model_dir_j,
+    jint max_ctx,
+    jint expert_cache_mb,
+    jboolean kv_last_full,
+    jint kv_format) {
+  const std::string model_dir_str = jstr_to_cpp(env, model_dir_j);
+  try {
+    ingine::portable::PortableConfig cfg;
+    cfg.max_ctx = std::clamp(static_cast<int>(max_ctx), 128, 32768);
+    cfg.expert_cache_mb = static_cast<std::size_t>(std::clamp(static_cast<int>(expert_cache_mb), 32, 4096));
+    cfg.kv_last_full = (kv_last_full != JNI_FALSE);
+    cfg.kv_format = parse_kv_format_int(kv_format);
+
+    auto engine = ingine::portable::PortableEngine::load(fs::path(model_dir_str), cfg);
+    ingine::portable::PortableState state = engine->make_state(cfg.max_ctx);
+    auto* handle = new PortableSessionHandle{std::move(engine), std::move(state), false, {}};
+    {
+      std::lock_guard<std::mutex> lock(g_sessions_mu);
+      g_live_sessions.insert(handle);
+    }
+    set_last_error("");
+    return reinterpret_cast<jlong>(handle);
+  } catch (const std::exception& e) {
+    set_last_error(e.what());
+    return 0;
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeDestroySession(
+    JNIEnv*, jobject, jlong handle) {
+  auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
+  if (!ptr) return;
+  {
+    std::lock_guard<std::mutex> lock(g_sessions_mu);
+    if (g_live_sessions.erase(ptr) == 0u) return;
+  }
+  ptr->cancel_flag.store(true, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> op_lock(ptr->op_mu);
+  }
+  delete ptr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCancelGeneration(
+    JNIEnv*, jobject, jlong handle) {
+  PortableSessionHandle* session = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sessions_mu);
+    auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
+    if (g_live_sessions.count(ptr) != 0u) session = ptr;
+  }
+  if (session) session->cancel_flag.store(true, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeResetConversation(
+    JNIEnv*, jobject, jlong handle) {
+  PortableSessionHandle* session = lookup_live_session(handle);
+  if (!session) return;
+  std::lock_guard<std::mutex> op_lock(session->op_mu);
+  session->cancel_flag.store(false, std::memory_order_relaxed);
+  session->state.reset();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatStreaming(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jstring messages_json_j,
+    jstring thinking_effort_j,
+    jint max_new_tokens,
+    jfloat temperature,
+    jstring kv_ckpt_path_j,
+    jobject callback) {
+  PortableSessionHandle* session = lookup_live_session(handle);
+  if (!session) {
+    set_last_error("invalid session handle");
+    nlohmann::json err = {{"error", "invalid session handle"}, {"generated_tokens", 0}, {"checkpoint_saved", false}};
+    return env->NewStringUTF(err.dump().c_str());
+  }
+
+  const std::string messages_str = jstr_to_cpp(env, messages_json_j);
+  const std::string thinking_str = jstr_to_cpp(env, thinking_effort_j);
+  const std::string ckpt_str = jstr_to_cpp(env, kv_ckpt_path_j);
+
+  std::lock_guard<std::mutex> op_lock(session->op_mu);
+  session->cancel_flag.store(false, std::memory_order_relaxed);
+
+  try {
+    const nlohmann::ordered_json messages = nlohmann::ordered_json::parse(messages_str);
+    jmethodID on_delta_mid = nullptr;
+    if (callback != nullptr) {
+      jclass cb_cls = env->GetObjectClass(callback);
+      if (cb_cls != nullptr) {
+        on_delta_mid = env->GetMethodID(cb_cls, "onDelta", "(Ljava/lang/String;Ljava/lang/String;D)Z");
+        env->DeleteLocalRef(cb_cls);
+      }
+      if (on_delta_mid == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        throw std::runtime_error("TokenStreamCallback.onDelta method lookup failed");
+      }
+    }
+
+    ingine::portable::PortableSampling sampling;
+    sampling.temperature = static_cast<float>(temperature);
+    if (sampling.temperature > 0.0f) {
+      sampling.top_k = 40;
+      sampling.top_p = 0.95f;
+    }
+
+    const int eff_max_tokens = std::clamp(static_cast<int>(max_new_tokens), 1, 4096);
+    const fs::path ckpt_path = ckpt_str.empty() ? fs::path{} : fs::path(ckpt_str);
+
+    const auto stats = session->engine->generate_chat(
+        session->state,
+        messages,
+        thinking_str.empty() ? std::string("none") : thinking_str,
+        eff_max_tokens,
+        sampling,
+        [&](const ingine::text::Delta& d, double live_tok_s) -> bool {
+          if (session->cancel_flag.load(std::memory_order_relaxed)) return false;
+          if (!callback || !on_delta_mid) return true;
+          if (d.reasoning_content.empty() && d.content.empty()) return true;
+
+          jstring j_reason = env->NewStringUTF(d.reasoning_content.c_str());
+          jstring j_content = env->NewStringUTF(d.content.c_str());
+          const jboolean keep_going = env->CallBooleanMethod(
+              callback, on_delta_mid, j_reason, j_content, static_cast<jdouble>(live_tok_s));
+          if (j_reason != nullptr) env->DeleteLocalRef(j_reason);
+          if (j_content != nullptr) env->DeleteLocalRef(j_content);
+          if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return false;
+          }
+          return (keep_going != JNI_FALSE) && !session->cancel_flag.load(std::memory_order_relaxed);
+        },
+        &session->cancel_flag,
+        ckpt_path);
+
+    set_last_error("");
+    nlohmann::json res = {
+        {"prompt_tokens", stats.prompt_tokens},
+        {"reused_kv_tokens", stats.reused_kv_tokens},
+        {"generated_tokens", stats.generated_tokens},
+        {"prefill_ms", stats.prefill_ms},
+        {"decode_ms", stats.decode_ms},
+        {"decode_tok_s", stats.decode_tok_s},
+        {"kv_cursor_pos", stats.kv_cursor_pos},
+        {"kv_last_full", stats.kv_last_full},
+        {"kv_format", kv_format_name(stats.kv_format)},
+        {"backend", stats.backend_name},
+        {"device", stats.device_name},
+        {"finish_reason", stats.finish_reason},
+        {"checkpoint_saved", stats.checkpoint_saved},
+        {"error", ""},
+    };
+    return env->NewStringUTF(res.dump().c_str());
+  } catch (const std::exception& e) {
+    set_last_error(e.what());
+    nlohmann::json err = {
+        {"prompt_tokens", 0},
+        {"reused_kv_tokens", 0},
+        {"generated_tokens", 0},
+        {"prefill_ms", 0.0},
+        {"decode_ms", 0.0},
+        {"decode_tok_s", 0.0},
+        {"kv_cursor_pos", session->state.length},
+        {"kv_last_full", session->state.kv_last_full},
+        {"kv_format", kv_format_name(session->state.kv_format)},
+        {"backend", session->engine ? session->engine->backend_name() : ""},
+        {"device", session->engine ? session->engine->device_name() : ""},
+        {"finish_reason", "error"},
+        {"checkpoint_saved", false},
+        {"error", e.what()},
+    };
+    return env->NewStringUTF(err.dump().c_str());
+  }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGetLastError(
+    JNIEnv* env, jobject) {
+  const std::string err = get_last_error();
+  return env->NewStringUTF(err.c_str());
 }
