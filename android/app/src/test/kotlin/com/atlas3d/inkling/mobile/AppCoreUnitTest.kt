@@ -15,6 +15,7 @@ import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.MiniJson
+import com.atlas3d.inkling.mobile.runtime.NativeInferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,9 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AppCoreUnitTest {
@@ -424,6 +428,7 @@ class AppCoreUnitTest {
             var destroyedHandle = 0L
             var lastMessagesJson = ""
             var lastThinkingEffort = ""
+            var canceledDuringCall = false
 
             val fakeRuntime = object : InferenceRuntime {
                 override val isNativeLoaded: Boolean = true
@@ -458,6 +463,12 @@ class AppCoreUnitTest {
                 ): String {
                     lastMessagesJson = messagesJson
                     lastThinkingEffort = thinkingEffort
+                    if (messagesJson.contains("cancel during call")) {
+                        canceledDuringCall = true
+                        assertTrue(callback.isCanceled())
+                        assertFalse(callback.onDelta("", "late output", 0.0))
+                        return """{"finish_reason":"canceled"}"""
+                    }
                     callback.onDelta("step1 ", "", 12.5)
                     callback.onDelta("", "Hello", 14.2)
                     callback.onDelta("", " world!", 15.8)
@@ -512,6 +523,16 @@ class AppCoreUnitTest {
             assertTrue(genRes.kvLastFull)
             assertEquals("vulkan", genRes.backend)
 
+            val earlyStop = coordinator.generateChatStreaming(
+                listOf("user" to "already stopped"), ThinkingMode.OFF, shouldCancel = { true },
+            ) { _, _, _ -> error("Canceled request delivered a delta") }
+            assertEquals("canceled", earlyStop.finishReason)
+            assertFalse(lastMessagesJson.contains("already stopped"))
+            val duringCall = coordinator.generateChatStreaming(
+                listOf("user" to "cancel during call"), ThinkingMode.OFF, shouldCancel = { canceledDuringCall },
+            ) { _, _, _ -> error("Canceled request delivered a delta") }
+            assertEquals("canceled", duringCall.finishReason)
+
             coordinator.cancelGeneration()
             coordinator.resetConversation()
             coordinator.closeSession()
@@ -522,6 +543,38 @@ class AppCoreUnitTest {
             assertTrue((MiniJson.parseObject("""{"k":42}""")["k"] as Number).toInt() == 42)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shutdownDuringModelLoadReleasesTheUnpublishedSession() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val releases = mutableListOf<Long>()
+        val runtime = object : InferenceRuntime by NativeInferenceRuntime {
+            override val isNativeLoaded = true
+            override fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int): Long {
+                entered.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+                return 21L
+            }
+            override fun destroySession(handle: Long) { releases.add(handle) }
+        }
+        val coordinator = ChatRuntimeCoordinator(runtime)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val opened = worker.submit<Boolean> { coordinator.openSession(File(".")).ok }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            coordinator.requestShutdown()
+            resume.countDown()
+            assertFalse(opened.get(5, TimeUnit.SECONDS))
+            coordinator.closeSession()
+            assertEquals(listOf(21L), releases)
+            assertFalse(coordinator.isSessionReady)
+            assertFalse(coordinator.openSession(File(".")).ok)
+        } finally {
+            resume.countDown()
+            worker.shutdownNow()
         }
     }
 }

@@ -96,6 +96,9 @@ class ChatRuntimeCoordinator(
     @Volatile
     private var loadedModelDir: File? = null
 
+    @Volatile
+    private var shuttingDown = false
+
     val isNativeLoaded: Boolean get() = runtime.isNativeLoaded
     val isSessionReady: Boolean get() = activeHandle != 0L && loadedModelDir != null
     val currentModelDir: File? get() = loadedModelDir
@@ -108,6 +111,7 @@ class ChatRuntimeCoordinator(
         kvLastFull: Boolean = true,
         kvFormat: Int = 1,
     ): NativeSessionOpenResult {
+        if (shuttingDown) return NativeSessionOpenResult(ok = false, error = "Session coordinator closed")
         if (!runtime.isNativeLoaded) {
             return NativeSessionOpenResult(ok = false, error = "Native library not loaded")
         }
@@ -120,6 +124,10 @@ class ChatRuntimeCoordinator(
         if (handle == 0L) {
             val err = runtime.getLastError().ifBlank { "nativeCreateSession returned 0" }
             return NativeSessionOpenResult(ok = false, error = err)
+        }
+        if (shuttingDown) {
+            runtime.destroySession(handle)
+            return NativeSessionOpenResult(ok = false, error = "Session coordinator closed")
         }
         activeHandle = handle
         loadedModelDir = modelDir
@@ -150,14 +158,21 @@ class ChatRuntimeCoordinator(
         }
     }
 
+    fun requestShutdown() {
+        shuttingDown = true
+        cancelGeneration()
+    }
+
     fun generateChatStreaming(
         messages: List<Pair<String, String>>,
         thinkingMode: ThinkingMode,
         maxNewTokens: Int = 512,
         temperature: Float = 0.0f,
         kvCkptFile: File? = null,
+        shouldCancel: () -> Boolean = { false },
         onDelta: (reasoningDelta: String, contentDelta: String, liveTokPerSec: Double) -> Unit,
     ): NativeGenerateResult {
+        if (shouldCancel() || shuttingDown) return NativeGenerateResult(finishReason = "canceled")
         val h = activeHandle
         if (h == 0L) {
             return NativeGenerateResult(finishReason = "error", error = "No active native model session")
@@ -168,6 +183,7 @@ class ChatRuntimeCoordinator(
             ThinkingMode.MEDIUM -> "medium"
         }
         val messagesJson = MiniJson.encodeMessagesJson(messages)
+        val deliver = onDelta
         val raw = runtime.generateChatStreaming(
             handle = h,
             messagesJson = messagesJson,
@@ -175,9 +191,14 @@ class ChatRuntimeCoordinator(
             maxNewTokens = maxNewTokens,
             temperature = temperature,
             kvCkptPath = kvCkptFile?.absolutePath.orEmpty(),
-            callback = TokenStreamCallback { reasoningDelta, contentDelta, liveToks ->
-                onDelta(reasoningDelta, contentDelta, liveToks)
-                true
+            callback = object : TokenStreamCallback {
+                override fun isCanceled(): Boolean = shuttingDown || shouldCancel()
+
+                override fun onDelta(reasoningDelta: String, contentDelta: String, liveTokensPerSec: Double): Boolean {
+                    if (isCanceled()) return false
+                    deliver(reasoningDelta, contentDelta, liveTokensPerSec)
+                    return !isCanceled()
+                }
             },
         )
         return parseGenerateResult(raw)

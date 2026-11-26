@@ -6,6 +6,7 @@ package com.atlas3d.inkling.mobile.runtime
  */
 fun interface TokenStreamCallback {
     fun onDelta(reasoningDelta: String, contentDelta: String, liveTokensPerSec: Double): Boolean
+    fun isCanceled(): Boolean = false
 }
 
 /**

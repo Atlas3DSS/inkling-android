@@ -2,6 +2,7 @@
 #include "inkling/sha256.h"
 #include "core/exl3_checkpoint.h"
 #include "portable/portable_model.h"
+#include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
 
@@ -11,10 +12,11 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 #include <fcntl.h>
@@ -40,27 +42,59 @@ std::string get_last_error() {
 
 std::string jstr_to_cpp(JNIEnv* env, jstring s) {
   if (!s) return "";
-  const char* p = env->GetStringUTFChars(s, nullptr);
-  std::string out = p ? p : "";
-  if (p) env->ReleaseStringUTFChars(s, p);
+  const jsize size = env->GetStringLength(s);
+  std::vector<jchar> chars(size);
+  if (size) env->GetStringRegion(s, 0, size, chars.data());
+  std::string out;
+  for (jsize i = 0; i < size; ++i) {
+    int cp = chars[i];
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < size &&
+        chars[i + 1] >= 0xdc00 && chars[i + 1] <= 0xdfff) {
+      cp = 0x10000 + ((cp - 0xd800) << 10) + (chars[++i] - 0xdc00);
+    } else if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
+    ingine::text::unicode::append_utf8(out, cp);
+  }
   return out;
+}
+
+jstring java_string(JNIEnv* env, const std::string& text) {
+  // Model and JSON strings use standard UTF-8. JNI's NewStringUTF uses modified UTF-8.
+  const std::string valid = ingine::text::unicode::utf8_lossy(text);
+  std::vector<jchar> chars;
+  chars.reserve(valid.size());
+  for (std::size_t pos = 0; pos < valid.size();) {
+    const auto cp = ingine::text::unicode::utf8_codepoint_at(valid, pos, "JNI text");
+    pos += cp.length;
+    if (cp.value <= 0xffff) {
+      chars.push_back(static_cast<jchar>(cp.value));
+    } else {
+      const int value = cp.value - 0x10000;
+      chars.push_back(static_cast<jchar>(0xd800 + (value >> 10)));
+      chars.push_back(static_cast<jchar>(0xdc00 + (value & 0x3ff)));
+    }
+  }
+  const jchar empty = 0;
+  return env->NewString(chars.empty() ? &empty : chars.data(), static_cast<jsize>(chars.size()));
 }
 
 struct PortableSessionHandle {
   std::unique_ptr<ingine::portable::PortableEngine> engine;
   ingine::portable::PortableState state;
   std::atomic<bool> cancel_flag{false};
+  std::atomic<bool> closed{false};
   std::mutex op_mu;
 };
 
 std::mutex g_sessions_mu;
-std::unordered_set<PortableSessionHandle*> g_live_sessions;
+std::unordered_map<jlong, std::shared_ptr<PortableSessionHandle>> g_live_sessions;
+jlong g_next_session_id = 1;
 
-PortableSessionHandle* lookup_live_session(jlong handle) {
-  if (handle == 0) return nullptr;
-  auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
+std::shared_ptr<PortableSessionHandle> lookup_live_session(jlong handle) {
   std::lock_guard<std::mutex> lock(g_sessions_mu);
-  return g_live_sessions.count(ptr) != 0u ? ptr : nullptr;
+  auto it = g_live_sessions.find(handle);
+  return it == g_live_sessions.end() ? nullptr : it->second;
 }
 
 const char* kv_format_name(ingine::portable::PortableKvFormat f) {
@@ -102,7 +136,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeProbeDeviceJso
   opts.ufs_mb = ufs_mb > 0 ? static_cast<std::uint32_t>(ufs_mb) : 4u;
   opts.probe_vulkan = true;
   const std::string json = inkling::run_device_probe_json(opts);
-  return env->NewStringUTF(json.c_str());
+  return java_string(env, json);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -128,11 +162,11 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeInspectModelDi
   const std::string model_dir_str = jstr_to_cpp(env, model_dir_j);
   try {
     if (model_dir_str.empty()) {
-      return env->NewStringUTF(build_inspect_error(model_dir_str, "empty model_dir").dump().c_str());
+      return java_string(env, build_inspect_error(model_dir_str, "empty model_dir").dump());
     }
     const fs::path dir(model_dir_str);
     if (!fs::is_directory(dir)) {
-      return env->NewStringUTF(build_inspect_error(model_dir_str, "model_dir does not exist").dump().c_str());
+      return java_string(env, build_inspect_error(model_dir_str, "model_dir does not exist").dump());
     }
     static const char* kRequired[] = {
         "config.json",
@@ -144,8 +178,8 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeInspectModelDi
     for (const char* req : kRequired) {
       const fs::path p = dir / req;
       if (!fs::is_regular_file(p) || fs::file_size(p) < 16u) {
-        return env->NewStringUTF(
-            build_inspect_error(model_dir_str, std::string("missing or invalid required file: ") + req).dump().c_str());
+        return java_string(env,
+            build_inspect_error(model_dir_str, std::string("missing or invalid required file: ") + req).dump());
       }
     }
 
@@ -157,21 +191,21 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeInspectModelDi
           tcfg.at("intermediate_size").get<int>() != ingine::model::INTER ||
           tcfg.at("num_hidden_layers").get<int>() != ingine::model::LAYERS ||
           tcfg.at("n_routed_experts").get<int>() != ingine::model::EXPERTS) {
-        return env->NewStringUTF(
-            build_inspect_error(model_dir_str, "config.json dimensions do not match Inkling-2-Mini").dump().c_str());
+        return java_string(env,
+            build_inspect_error(model_dir_str, "config.json dimensions do not match Inkling-2-Mini").dump());
       }
     }
 
     const ingine::model::Exl3CheckpointSummary summary = ingine::model::inspect_exl3_checkpoint_dir(dir);
     if (summary.num_layers != ingine::model::LAYERS || summary.hidden_size != ingine::model::HIDDEN ||
         summary.inter_size != ingine::model::INTER || summary.num_experts != ingine::model::EXPERTS) {
-      return env->NewStringUTF(
-          build_inspect_error(model_dir_str, "checkpoint architecture mismatch").dump().c_str());
+      return java_string(env,
+          build_inspect_error(model_dir_str, "checkpoint architecture mismatch").dump());
     }
     const int exl3_tensors = summary.exl3_2_count + summary.exl3_3_count;
     if (exl3_tensors < ingine::model::LAYERS * 2 || summary.total_payload_bytes == 0u) {
-      return env->NewStringUTF(
-          build_inspect_error(model_dir_str, "checkpoint missing expected EXL3 layers or payload").dump().c_str());
+      return java_string(env,
+          build_inspect_error(model_dir_str, "checkpoint missing expected EXL3 layers or payload").dump());
     }
 
     set_last_error("");
@@ -192,9 +226,9 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeInspectModelDi
         {"total_weight_bytes", summary.total_payload_bytes},
         {"max_single_expert_bytes", summary.max_single_expert_bytes},
     };
-    return env->NewStringUTF(ok_json.dump().c_str());
+    return java_string(env, ok_json.dump());
   } catch (const std::exception& e) {
-    return env->NewStringUTF(build_inspect_error(model_dir_str, e.what()).dump().c_str());
+    return java_string(env, build_inspect_error(model_dir_str, e.what()).dump());
   }
 }
 
@@ -217,13 +251,20 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSession(
 
     auto engine = ingine::portable::PortableEngine::load(fs::path(model_dir_str), cfg);
     ingine::portable::PortableState state = engine->make_state(cfg.max_ctx);
-    auto* handle = new PortableSessionHandle{std::move(engine), std::move(state), false, {}};
+    auto session = std::make_shared<PortableSessionHandle>();
+    session->engine = std::move(engine);
+    session->state = std::move(state);
+    jlong handle;
     {
       std::lock_guard<std::mutex> lock(g_sessions_mu);
-      g_live_sessions.insert(handle);
+      if (g_next_session_id == std::numeric_limits<jlong>::max()) {
+        throw std::overflow_error("native session ID exhausted");
+      }
+      handle = g_next_session_id++;
+      g_live_sessions.emplace(handle, std::move(session));
     }
     set_last_error("");
-    return reinterpret_cast<jlong>(handle);
+    return handle;
   } catch (const std::exception& e) {
     set_last_error(e.what());
     return 0;
@@ -233,39 +274,31 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSession(
 extern "C" JNIEXPORT void JNICALL
 Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeDestroySession(
     JNIEnv*, jobject, jlong handle) {
-  auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
-  if (!ptr) return;
+  std::shared_ptr<PortableSessionHandle> session;
   {
     std::lock_guard<std::mutex> lock(g_sessions_mu);
-    if (g_live_sessions.erase(ptr) == 0u) return;
+    auto it = g_live_sessions.find(handle);
+    if (it == g_live_sessions.end()) return;
+    session = std::move(it->second);
+    g_live_sessions.erase(it);
   }
-  ptr->cancel_flag.store(true, std::memory_order_relaxed);
-  {
-    std::lock_guard<std::mutex> op_lock(ptr->op_mu);
-  }
-  delete ptr;
+  session->closed.store(true);
+  session->cancel_flag.store(true);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCancelGeneration(
     JNIEnv*, jobject, jlong handle) {
-  PortableSessionHandle* session = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_sessions_mu);
-    auto* ptr = reinterpret_cast<PortableSessionHandle*>(handle);
-    if (g_live_sessions.count(ptr) != 0u) session = ptr;
-  }
-  if (session) session->cancel_flag.store(true, std::memory_order_relaxed);
+  if (auto session = lookup_live_session(handle)) session->cancel_flag.store(true);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeResetConversation(
     JNIEnv*, jobject, jlong handle) {
-  PortableSessionHandle* session = lookup_live_session(handle);
+  auto session = lookup_live_session(handle);
   if (!session) return;
   std::lock_guard<std::mutex> op_lock(session->op_mu);
-  session->cancel_flag.store(false, std::memory_order_relaxed);
-  session->state.reset();
+  if (!session->closed.load()) session->state.reset();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -279,11 +312,11 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
     jfloat temperature,
     jstring kv_ckpt_path_j,
     jobject callback) {
-  PortableSessionHandle* session = lookup_live_session(handle);
+  auto session = lookup_live_session(handle);
   if (!session) {
     set_last_error("invalid session handle");
     nlohmann::json err = {{"error", "invalid session handle"}, {"generated_tokens", 0}, {"checkpoint_saved", false}};
-    return env->NewStringUTF(err.dump().c_str());
+    return java_string(env, err.dump());
   }
 
   const std::string messages_str = jstr_to_cpp(env, messages_json_j);
@@ -291,7 +324,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
   const std::string ckpt_str = jstr_to_cpp(env, kv_ckpt_path_j);
 
   std::lock_guard<std::mutex> op_lock(session->op_mu);
-  session->cancel_flag.store(false, std::memory_order_relaxed);
+  session->cancel_flag.store(false);
 
   try {
     const nlohmann::ordered_json messages = nlohmann::ordered_json::parse(messages_str);
@@ -299,6 +332,11 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
     if (callback != nullptr) {
       jclass cb_cls = env->GetObjectClass(callback);
       if (cb_cls != nullptr) {
+        jmethodID is_canceled = env->GetMethodID(cb_cls, "isCanceled", "()Z");
+        if (!is_canceled) return nullptr;
+        const bool canceled = env->CallBooleanMethod(callback, is_canceled) != JNI_FALSE;
+        if (env->ExceptionCheck()) return nullptr;
+        if (canceled) session->cancel_flag.store(true);
         on_delta_mid = env->GetMethodID(cb_cls, "onDelta", "(Ljava/lang/String;Ljava/lang/String;D)Z");
         env->DeleteLocalRef(cb_cls);
       }
@@ -306,6 +344,9 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         if (env->ExceptionCheck()) env->ExceptionClear();
         throw std::runtime_error("TokenStreamCallback.onDelta method lookup failed");
       }
+    }
+    if (session->closed.load() || session->cancel_flag.load()) {
+      return env->NewStringUTF(R"({"finish_reason":"canceled","checkpoint_saved":false,"generated_tokens":0})");
     }
 
     ingine::portable::PortableSampling sampling;
@@ -329,8 +370,8 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
           if (!callback || !on_delta_mid) return true;
           if (d.reasoning_content.empty() && d.content.empty()) return true;
 
-          jstring j_reason = env->NewStringUTF(d.reasoning_content.c_str());
-          jstring j_content = env->NewStringUTF(d.content.c_str());
+          jstring j_reason = java_string(env, d.reasoning_content);
+          jstring j_content = java_string(env, d.content);
           const jboolean keep_going = env->CallBooleanMethod(
               callback, on_delta_mid, j_reason, j_content, static_cast<jdouble>(live_tok_s));
           if (j_reason != nullptr) env->DeleteLocalRef(j_reason);
@@ -361,7 +402,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"checkpoint_saved", stats.checkpoint_saved},
         {"error", ""},
     };
-    return env->NewStringUTF(res.dump().c_str());
+    return java_string(env, res.dump());
   } catch (const std::exception& e) {
     set_last_error(e.what());
     nlohmann::json err = {
@@ -380,7 +421,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"checkpoint_saved", false},
         {"error", e.what()},
     };
-    return env->NewStringUTF(err.dump().c_str());
+    return java_string(env, err.dump());
   }
 }
 
@@ -388,5 +429,5 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGetLastError(
     JNIEnv* env, jobject) {
   const std::string err = get_last_error();
-  return env->NewStringUTF(err.c_str());
+  return java_string(env, err);
 }

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.EmptyCoroutineContext
 
 data class MainUiState(
     val modelAvailability: ModelAvailability = ModelAvailability.NotDownloaded,
@@ -81,6 +83,7 @@ class MainViewModel(
 
     private var downloadJob: Job? = null
     private var generationJob: Job? = null
+    private val cancelRequested = AtomicBoolean()
 
     init {
         monetizationProvider.initialize()
@@ -413,6 +416,7 @@ class MainViewModel(
             updatedAtMs = now + 1,
             messages = conv.messages + userMsg + initialReply,
         )
+        cancelRequested.set(false)
         persistConversationUpdate(startedConv, saveToDisk = false)
         _uiState.update {
             it.copy(
@@ -445,6 +449,7 @@ class MainViewModel(
                     maxNewTokens = maxNewTokens,
                     temperature = 0.0f,
                     kvCkptFile = ckptFile,
+                    shouldCancel = cancelRequested::get,
                 ) { reasoningDelta, contentDelta, liveTokS ->
                     if (reasoningDelta.isNotEmpty()) reasoningBuf.append(reasoningDelta)
                     if (contentDelta.isNotEmpty()) contentBuf.append(contentDelta)
@@ -565,9 +570,10 @@ class MainViewModel(
     }
 
     fun stopGeneration() {
+        if (!_uiState.value.isGenerating) return
+        cancelRequested.set(true)
         runtimeCoordinator.cancelGeneration()
-        _uiState.update { it.copy(isGenerating = false, liveTokensPerSec = null) }
-        InklingInferenceService.stop(appContext)
+        // The finishing request releases the foreground service and allows the next Send.
     }
 
     fun purchaseRemoveAds(activity: Activity) {
@@ -611,9 +617,11 @@ class MainViewModel(
     override fun onCleared() {
         super.onCleared()
         downloadJob?.cancel()
+        cancelRequested.set(true)
         generationJob?.cancel()
-        runtimeCoordinator.cancelGeneration()
-        runtimeCoordinator.closeSession()
+        runtimeCoordinator.requestShutdown()
+        // An in-flight model load owns the coordinator lock. Release it on the I/O dispatcher.
+        Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { runtimeCoordinator.closeSession() })
         InklingInferenceService.stop(appContext)
         monetizationProvider.shutdown()
     }
