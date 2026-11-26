@@ -99,15 +99,13 @@ class ModelDownloadManager(
 
         val trimmed = urlString.trim()
         val target = targetFile()
-        if (target.isFile) {
+        val targetState = if (target.isFile) {
             onState(ModelAvailability.Verifying)
-            val checked = verifyExistingTarget(target)
-            if (checked is ModelAvailability.Ready || trimmed.isEmpty()) {
-                onState(checked)
-                return checked
-            }
-            // Explicit mirror retry on a corrupt final file discards it and fetches a fresh copy.
-            target.delete()
+            verifyExistingTarget(target)
+        } else null
+        if (targetState is ModelAvailability.Ready) {
+            onState(targetState)
+            return targetState
         }
 
         val part = partFile()
@@ -141,7 +139,7 @@ class ModelDownloadManager(
         }
 
         if (trimmed.isEmpty()) {
-            val err = ModelAvailability.Error(
+            val err = targetState ?: ModelAvailability.Error(
                 message = "No mirror URL configured yet. Open UI Preview or paste a verified checkpoint URL.",
                 downloadedBytes = part.takeIf { it.isFile }?.length() ?: 0L,
                 expectedBytes = spec.expectedBytes,
@@ -150,6 +148,7 @@ class ModelDownloadManager(
             return err
         }
 
+        if (targetState != null) target.delete()
         var existing = if (part.isFile) part.length() else 0L
         var conn: HttpURLConnection? = null
         try {

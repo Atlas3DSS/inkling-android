@@ -259,6 +259,24 @@ class AppCoreUnitTest {
     }
 
     @Test
+    fun completePartRepairsCorruptTargetWithoutMirror() {
+        val dir = Files.createTempDirectory("atlas_local_recovery_test").toFile()
+        try {
+            val payload = "local checkpoint".toByteArray()
+            val manager = ModelDownloadManager(dir, pinnedSpecFor("model.ingine", payload))
+            manager.targetFile().writeBytes(ByteArray(payload.size))
+            manager.partFile().writeBytes(payload)
+
+            assertTrue(manager.inspectInitialState() is ModelAvailability.Error)
+            assertTrue(manager.downloadOrResume("") { } is ModelAvailability.Ready)
+            assertEquals(payload.toList(), manager.targetFile().readBytes().toList())
+            assertFalse(manager.partFile().exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun corruptTargetOrCompletePartRecoversWhenMirrorUrlProvided() {
         val dir = Files.createTempDirectory("atlas_recovery_retry_test").toFile()
         val payload = "Atlas3DSS-Recovery-Retry-VerifiedPayload".toByteArray(Charsets.UTF_8)
