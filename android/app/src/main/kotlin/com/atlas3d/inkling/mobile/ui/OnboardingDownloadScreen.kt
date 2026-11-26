@@ -46,6 +46,9 @@ import kotlin.math.roundToInt
 fun OnboardingDownloadScreen(
     availability: ModelAvailability,
     downloadUrl: String,
+    isModelLoading: Boolean = false,
+    hardwareSummary: String = "",
+    modelLoadError: String? = null,
     onUrlChange: (String) -> Unit,
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
@@ -210,10 +213,21 @@ fun OnboardingDownloadScreen(
                                 trackColor = AtlasColors.LightGreyDivider,
                             )
                             Text(
-                                text = "Verifying pinned byte size & SHA-256 integrity...",
+                                text = if (isModelLoading) {
+                                    "Loading Inkling-2-Mini on device..."
+                                } else {
+                                    "Verifying pinned byte size & SHA-256 integrity..."
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AtlasColors.GreenDark,
                             )
+                            if (isModelLoading && hardwareSummary.isNotBlank()) {
+                                Text(
+                                    text = hardwareSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AtlasColors.TextSecondary,
+                                )
+                            }
                         }
 
                         is ModelAvailability.PartialResumeAvailable -> {
@@ -264,10 +278,14 @@ fun OnboardingDownloadScreen(
                             }
                             Button(
                                 onClick = {
-                                    if (downloadUrl.isBlank()) {
-                                        showMirrorField = true
+                                    if (modelLoadError != null) {
+                                        onRefreshCheck()
+                                    } else {
+                                        if (downloadUrl.isBlank()) {
+                                            showMirrorField = true
+                                        }
+                                        onStartOrResume()
                                     }
-                                    onStartOrResume()
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -279,7 +297,11 @@ fun OnboardingDownloadScreen(
                                 ),
                             ) {
                                 Text(
-                                    text = if (availability.downloadedBytes > 0L) "Verify / Resume 7-File Pack" else "Download 7-File Pack (9.6 GB)",
+                                    text = when {
+                                        modelLoadError != null -> "Retry Model Load"
+                                        availability.downloadedBytes > 0L -> "Verify / Resume 7-File Pack"
+                                        else -> "Download 7-File Pack (9.6 GB)"
+                                    },
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -357,12 +379,12 @@ fun OnboardingDownloadScreen(
 }
 
 private fun formatGiB(bytes: Long): String {
-    val gib = bytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-    return if (gib >= 0.1) {
-        val tenths = (gib * 10.0).roundToInt() / 10.0
+    val gb = bytes.toDouble() / 1_000_000_000.0
+    return if (gb >= 0.1) {
+        val tenths = (gb * 10.0).roundToInt() / 10.0
         "$tenths GB"
     } else {
-        val mib = (bytes / (1024.0 * 1024.0)).roundToInt()
-        "$mib MB"
+        val mb = (bytes.toDouble() / 1_000_000.0).roundToInt()
+        "$mb MB"
     }
 }

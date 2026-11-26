@@ -1,5 +1,6 @@
 package com.atlas3d.inkling.mobile.runtime
 
+import com.atlas3d.inkling.mobile.data.ModelAvailability
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import java.io.File
 
@@ -22,10 +23,81 @@ data class NativeGenerateResult(
     val kvFormat: String = "fp8",
     val backend: String = "",
     val device: String = "",
+    val expertCacheHits: Long = 0L,
+    val expertCacheMisses: Long = 0L,
+    val expertDiskReadBytes: Long = 0L,
+    val stageEmbedMs: Double = 0.0,
+    val stageDenseMs: Double = 0.0,
+    val stageAttnMs: Double = 0.0,
+    val stageMoeFetchMs: Double = 0.0,
+    val stageMoeUploadMs: Double = 0.0,
+    val stageMoeGpuMs: Double = 0.0,
+    val stageUnembedMs: Double = 0.0,
+    val stageMiscMs: Double = 0.0,
     val finishReason: String = "",
     val checkpointSaved: Boolean = false,
     val error: String = "",
 )
+
+/**
+ * Computes safe bounded EXL3 expert LRU cache sizing across physical Android RAM tiers,
+ * accounting for modem/firmware carveout in `ActivityManager.MemoryInfo.totalMem`.
+ */
+object DeviceMemoryBudget {
+    private const val MIB = 1024L * 1024L
+
+    fun recommendedExpertCacheMb(totalRamBytes: Long): Int = when {
+        totalRamBytes <= 0L -> 512
+        totalRamBytes < 6_500L * MIB -> 384
+        totalRamBytes < 10_000L * MIB -> 1024
+        totalRamBytes < 14_000L * MIB -> 3072
+        else -> 4096
+    }
+}
+
+/**
+ * Process-scoped holder retaining the active `PortableEngine` session across `Activity`
+ * `Back` + warm relaunch so returning to the app reuses loaded weights in 0 ms.
+ */
+object RuntimeSessionStore {
+    @Volatile
+    private var sharedCoordinator: ChatRuntimeCoordinator = ChatRuntimeCoordinator()
+
+    @Volatile
+    var cachedVerifiedReady: ModelAvailability.Ready? = null
+
+    @Volatile
+    var cachedHardwareSummary: String? = null
+
+    @Synchronized
+    fun getOrCreate(
+        factory: () -> ChatRuntimeCoordinator = { ChatRuntimeCoordinator() },
+    ): ChatRuntimeCoordinator {
+        if (sharedCoordinator.isShuttingDown) {
+            sharedCoordinator = factory()
+            cachedVerifiedReady = null
+            cachedHardwareSummary = null
+        }
+        return sharedCoordinator
+    }
+
+    @Synchronized
+    fun installForTest(coordinator: ChatRuntimeCoordinator) {
+        sharedCoordinator = coordinator
+        cachedVerifiedReady = null
+        cachedHardwareSummary = null
+    }
+
+    @Synchronized
+    fun clearForShutdown() {
+        val prev = sharedCoordinator
+        cachedVerifiedReady = null
+        cachedHardwareSummary = null
+        prev.requestShutdown()
+        prev.closeSession()
+        sharedCoordinator = ChatRuntimeCoordinator()
+    }
+}
 
 interface InferenceRuntime {
     val isNativeLoaded: Boolean
@@ -101,6 +173,7 @@ class ChatRuntimeCoordinator(
 
     val isNativeLoaded: Boolean get() = runtime.isNativeLoaded
     val isSessionReady: Boolean get() = activeHandle != 0L && loadedModelDir != null
+    val isShuttingDown: Boolean get() = shuttingDown
     val currentModelDir: File? get() = loadedModelDir
 
     @Synchronized
@@ -219,6 +292,17 @@ class ChatRuntimeCoordinator(
             kvFormat = (obj["kv_format"] as? String) ?: "fp8",
             backend = (obj["backend"] as? String).orEmpty(),
             device = (obj["device"] as? String).orEmpty(),
+            expertCacheHits = (obj["expert_cache_hits"] as? Number)?.toLong() ?: 0L,
+            expertCacheMisses = (obj["expert_cache_misses"] as? Number)?.toLong() ?: 0L,
+            expertDiskReadBytes = (obj["expert_disk_read_bytes"] as? Number)?.toLong() ?: 0L,
+            stageEmbedMs = (obj["stage_embed_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageDenseMs = (obj["stage_dense_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageAttnMs = (obj["stage_attn_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageMoeFetchMs = (obj["stage_moe_fetch_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageMoeUploadMs = (obj["stage_moe_upload_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageMoeGpuMs = (obj["stage_moe_gpu_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageUnembedMs = (obj["stage_unembed_ms"] as? Number)?.toDouble() ?: 0.0,
+            stageMiscMs = (obj["stage_misc_ms"] as? Number)?.toDouble() ?: 0.0,
             finishReason = (obj["finish_reason"] as? String).orEmpty(),
             checkpointSaved = obj["checkpoint_saved"] as? Boolean ?: false,
             error = (obj["error"] as? String).orEmpty(),

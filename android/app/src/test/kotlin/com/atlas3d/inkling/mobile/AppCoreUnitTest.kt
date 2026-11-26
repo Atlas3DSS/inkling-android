@@ -15,9 +15,11 @@ import com.atlas3d.inkling.mobile.data.ModelSpec
 import com.atlas3d.inkling.mobile.data.PinnedFileSpec
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
+import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
 import com.atlas3d.inkling.mobile.runtime.InferenceRuntime
 import com.atlas3d.inkling.mobile.runtime.MiniJson
 import com.atlas3d.inkling.mobile.runtime.NativeInferenceRuntime
+import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
 import com.atlas3d.inkling.mobile.runtime.TokenStreamCallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -698,6 +700,72 @@ class AppCoreUnitTest {
         } finally {
             serverSocket.close()
             serverThread.join(1000L)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deviceMemoryBudgetScalesExpertCacheAcrossRamTiers() {
+        val mib = 1024L * 1024L
+        assertEquals(512, DeviceMemoryBudget.recommendedExpertCacheMb(0L))
+        assertEquals(384, DeviceMemoryBudget.recommendedExpertCacheMb(5_500L * mib))   // 6 GB handset
+        assertEquals(1024, DeviceMemoryBudget.recommendedExpertCacheMb(7_400L * mib))  // 8 GB handset
+        assertEquals(3072, DeviceMemoryBudget.recommendedExpertCacheMb(11_400L * mib)) // 12 GB S24U / S26
+        assertEquals(4096, DeviceMemoryBudget.recommendedExpertCacheMb(15_200L * mib)) // 16 GB+ tablet
+    }
+
+    @Test
+    fun runtimeSessionStoreReusesLoadedSessionAcrossWarmRelaunchAndParsesStageTimings() {
+        val dir = Files.createTempDirectory("atlas_warm_relaunch_test").toFile()
+        var createCount = 0
+        var destroyCount = 0
+        val fakeRuntime = object : InferenceRuntime by NativeInferenceRuntime {
+            override val isNativeLoaded = true
+            override fun createSession(modelDir: String, maxCtx: Int, expertCacheMb: Int, kvLastFull: Boolean, kvFormat: Int): Long {
+                createCount += 1
+                return 77L
+            }
+            override fun destroySession(handle: Long) {
+                destroyCount += 1
+            }
+            override fun cancelGeneration(handle: Long) {}
+            override fun generateChatStreaming(
+                handle: Long,
+                messagesJson: String,
+                thinkingEffort: String,
+                maxNewTokens: Int,
+                temperature: Float,
+                kvCkptPath: String,
+                callback: TokenStreamCallback,
+            ): String = """{"prompt_tokens":10,"reused_kv_tokens":0,"generated_tokens":4,"prefill_ms":25.0,"decode_ms":100.0,"decode_tok_s":40.0,"kv_cursor_pos":14,"kv_last_full":true,"kv_format":"fp8","backend":"vulkan","device":"Adreno 750","expert_cache_hits":900,"expert_cache_misses":60,"expert_disk_read_bytes":72000000,"stage_embed_ms":1.1,"stage_dense_ms":12.3,"stage_attn_ms":4.5,"stage_moe_fetch_ms":8.2,"stage_moe_upload_ms":3.4,"stage_moe_gpu_ms":55.6,"stage_unembed_ms":11.7,"stage_misc_ms":3.2,"finish_reason":"stop","checkpoint_saved":true,"error":""}"""
+        }
+
+        try {
+            RuntimeSessionStore.installForTest(ChatRuntimeCoordinator(fakeRuntime))
+            val c1 = RuntimeSessionStore.getOrCreate()
+            assertTrue(c1.openSession(dir, expertCacheMb = 3072).ok)
+            assertEquals(1, createCount)
+
+            // Simulate Back press -> cancelGeneration only, session remains resident in process store
+            c1.cancelGeneration()
+            val c2 = RuntimeSessionStore.getOrCreate()
+            assertTrue(c2 === c1)
+            assertTrue(c2.isSessionReady)
+            assertTrue(c2.openSession(dir, expertCacheMb = 3072).ok)
+            assertEquals(1, createCount)
+            assertEquals(0, destroyCount)
+
+            val gen = c2.generateChatStreaming(listOf("user" to "hi"), ThinkingMode.OFF) { _, _, _ -> }
+            assertEquals(900L, gen.expertCacheHits)
+            assertEquals(60L, gen.expertCacheMisses)
+            assertEquals(72_000_000L, gen.expertDiskReadBytes)
+            assertEquals(55.6, gen.stageMoeGpuMs, 1e-6)
+            assertEquals(11.7, gen.stageUnembedMs, 1e-6)
+
+            RuntimeSessionStore.clearForShutdown()
+            assertEquals(1, destroyCount)
+        } finally {
+            RuntimeSessionStore.clearForShutdown()
             dir.deleteRecursively()
         }
     }

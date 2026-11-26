@@ -245,7 +245,7 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeCreateSession(
   try {
     ingine::portable::PortableConfig cfg;
     cfg.max_ctx = std::clamp(static_cast<int>(max_ctx), 128, 32768);
-    cfg.expert_cache_mb = static_cast<std::size_t>(std::clamp(static_cast<int>(expert_cache_mb), 32, 4096));
+    cfg.expert_cache_mb = static_cast<std::size_t>(std::clamp(static_cast<int>(expert_cache_mb), 32, 6144));
     cfg.kv_last_full = (kv_last_full != JNI_FALSE);
     cfg.kv_format = parse_kv_format_int(kv_format);
 
@@ -398,6 +398,18 @@ Java_com_atlas3d_inkling_mobile_runtime_InklingNativeBridge_nativeGenerateChatSt
         {"kv_format", kv_format_name(stats.kv_format)},
         {"backend", stats.backend_name},
         {"device", stats.device_name},
+        {"expert_cache_hits", stats.expert_cache_hits},
+        {"expert_cache_misses", stats.expert_cache_misses},
+        {"expert_disk_read_bytes", stats.expert_disk_read_bytes},
+        {"expert_cache_resident_bytes", stats.expert_cache_resident_bytes},
+        {"stage_embed_ms", stats.stage_embed_ms},
+        {"stage_dense_ms", stats.stage_dense_ms},
+        {"stage_attn_ms", stats.stage_attn_ms},
+        {"stage_moe_fetch_ms", stats.stage_moe_fetch_ms},
+        {"stage_moe_upload_ms", stats.stage_moe_upload_ms},
+        {"stage_moe_gpu_ms", stats.stage_moe_gpu_ms},
+        {"stage_unembed_ms", stats.stage_unembed_ms},
+        {"stage_misc_ms", stats.stage_misc_ms},
         {"finish_reason", stats.finish_reason},
         {"checkpoint_saved", stats.checkpoint_saved},
         {"error", ""},

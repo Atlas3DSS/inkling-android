@@ -1,6 +1,7 @@
 package com.atlas3d.inkling.mobile.ui
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -20,7 +21,9 @@ import com.atlas3d.inkling.mobile.data.ModelDownloadManager
 import com.atlas3d.inkling.mobile.data.ThinkingMode
 import com.atlas3d.inkling.mobile.monetization.MonetizationProvider
 import com.atlas3d.inkling.mobile.runtime.ChatRuntimeCoordinator
+import com.atlas3d.inkling.mobile.runtime.DeviceMemoryBudget
 import com.atlas3d.inkling.mobile.runtime.InklingNativeBridge
+import com.atlas3d.inkling.mobile.runtime.RuntimeSessionStore
 import com.atlas3d.inkling.mobile.service.InklingInferenceService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,13 +35,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.EmptyCoroutineContext
 
 data class MainUiState(
     val modelAvailability: ModelAvailability = ModelAvailability.NotDownloaded,
     val showOnboarding: Boolean = true,
     val isPreviewShellMode: Boolean = true,
     val isInferenceWired: Boolean = false,
+    val isModelLoading: Boolean = false,
+    val modelLoadError: String? = null,
     val downloadUrlInput: String = ModelCatalog.PrimaryExl3Manifest.defaultBaseUrl,
     val conversations: List<ConversationRecord> = emptyList(),
     val activeConversationId: String = "",
@@ -68,7 +72,7 @@ class MainViewModel(
     private val ckptDir = File(appContext.filesDir, "kv_ckpts")
     private val store = ConversationStore(File(appContext.filesDir, "conversations_v1.json"))
     private val checkpointDetector = LocalCheckpointDetector()
-    private val runtimeCoordinator = ChatRuntimeCoordinator()
+    private val runtimeCoordinator: ChatRuntimeCoordinator = RuntimeSessionStore.getOrCreate()
     private val downloadManager = ModelDownloadManager(
         modelsDir = modelsDir,
         spec = ModelCatalog.PrimaryModel,
@@ -98,19 +102,57 @@ class MainViewModel(
         return roots
     }
 
+    private fun resolveExpertCacheMb(): Int {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        val totalBytes = if (am != null) {
+            am.getMemoryInfo(info)
+            info.totalMem
+        } else {
+            0L
+        }
+        return DeviceMemoryBudget.recommendedExpertCacheMb(totalBytes)
+    }
+
     private fun loadInitialState() {
+        val snap = store.load()
+        val cachedReady = RuntimeSessionStore.cachedVerifiedReady
+        if (runtimeCoordinator.isSessionReady && cachedReady != null) {
+            _uiState.update {
+                it.copy(
+                    modelAvailability = cachedReady,
+                    showOnboarding = false,
+                    isPreviewShellMode = false,
+                    isInferenceWired = true,
+                    isModelLoading = false,
+                    modelLoadError = null,
+                    hardwareSummary = RuntimeSessionStore.cachedHardwareSummary ?: it.hardwareSummary,
+                    conversations = snap.conversations,
+                    activeConversationId = snap.activeConversationId,
+                )
+            }
+            return
+        }
+
         val initialModelState = downloadManager.inspectManifestState(
             manifest = ModelCatalog.PrimaryExl3Manifest,
             verifyDigests = false,
         )
-        val snap = store.load()
+        val allFilesExactSizePresent =
+            initialModelState is ModelAvailability.PartialResumeAvailable &&
+                initialModelState.expectedBytes > 0L &&
+                initialModelState.downloadedBytes == initialModelState.expectedBytes
+        val displayAvailability = if (allFilesExactSizePresent) ModelAvailability.Verifying else initialModelState
 
         _uiState.update {
             it.copy(
-                modelAvailability = initialModelState,
-                showOnboarding = initialModelState !is ModelAvailability.Ready,
+                modelAvailability = displayAvailability,
+                showOnboarding = displayAvailability !is ModelAvailability.Ready,
                 isPreviewShellMode = true,
                 isInferenceWired = false,
+                isModelLoading = allFilesExactSizePresent,
+                modelLoadError = null,
+                hardwareSummary = if (allFilesExactSizePresent) "Loading local checkpoint..." else it.hardwareSummary,
                 conversations = snap.conversations,
                 activeConversationId = snap.activeConversationId,
             )
@@ -121,19 +163,44 @@ class MainViewModel(
 
     private fun inspectAndWireLocalRuntimeAsync() {
         viewModelScope.launch(Dispatchers.IO) {
+            val cachedReady = RuntimeSessionStore.cachedVerifiedReady
+            if (runtimeCoordinator.isSessionReady && cachedReady != null) {
+                _uiState.update {
+                    it.copy(
+                        modelAvailability = cachedReady,
+                        showOnboarding = false,
+                        isPreviewShellMode = false,
+                        isInferenceWired = true,
+                        isModelLoading = false,
+                        modelLoadError = null,
+                        hardwareSummary = RuntimeSessionStore.cachedHardwareSummary ?: it.hardwareSummary,
+                    )
+                }
+                return@launch
+            }
+
             val probeJson = InklingNativeBridge.probeDeviceJson(appContext.cacheDir.absolutePath)
             val backendLabel = when {
                 probeJson.contains("Adreno", ignoreCase = true) -> "Adreno Vulkan"
                 probeJson.contains("vulkan", ignoreCase = true) -> "Vulkan"
                 else -> "CPU"
             }
+            val expertCacheMb = resolveExpertCacheMb()
 
             when (val localScan = checkpointDetector.scan(candidateCheckpointRoots())) {
                 is LocalCheckpointResult.Verified -> {
+                    _uiState.update {
+                        it.copy(
+                            modelAvailability = ModelAvailability.Verifying,
+                            isModelLoading = true,
+                            modelLoadError = null,
+                            hardwareSummary = "Loading on $backendLabel (${expertCacheMb} MiB cache)...",
+                        )
+                    }
                     val sessionRes = runtimeCoordinator.openSession(
                         modelDir = localScan.modelDir,
                         maxCtx = 2048,
-                        expertCacheMb = 512,
+                        expertCacheMb = expertCacheMb,
                         kvLastFull = true,
                         kvFormat = 1,
                     )
@@ -143,21 +210,35 @@ class MainViewModel(
                             verifiedBytes = localScan.totalWeightBytes,
                             verifiedSha256Hex = localScan.fingerprintSha256Hex,
                         )
+                        val summary = "$backendLabel · ${localScan.exl3Layers}L EXL3 · ${expertCacheMb}M LRU · 4-Slot KV"
+                        RuntimeSessionStore.cachedVerifiedReady = ready
+                        RuntimeSessionStore.cachedHardwareSummary = summary
                         _uiState.update {
                             it.copy(
                                 modelAvailability = ready,
                                 showOnboarding = false,
                                 isPreviewShellMode = false,
                                 isInferenceWired = true,
-                                hardwareSummary = "$backendLabel · ${localScan.exl3Layers}L EXL3 · 4-Slot KV",
+                                isModelLoading = false,
+                                modelLoadError = null,
+                                hardwareSummary = summary,
                             )
                         }
                     } else {
                         runtimeCoordinator.closeSession()
+                        RuntimeSessionStore.cachedVerifiedReady = null
+                        RuntimeSessionStore.cachedHardwareSummary = null
                         _uiState.update {
                             it.copy(
+                                modelAvailability = ModelAvailability.Error(
+                                    message = "Failed to load Inkling-2-Mini on $backendLabel: ${sessionRes.error}",
+                                    downloadedBytes = localScan.totalWeightBytes,
+                                    expectedBytes = ModelCatalog.PrimaryExl3Manifest.totalExpectedBytes,
+                                ),
                                 isInferenceWired = false,
                                 isPreviewShellMode = true,
+                                isModelLoading = false,
+                                modelLoadError = sessionRes.error,
                                 hardwareSummary = "$backendLabel · Load Failed (${sessionRes.error.take(48)})",
                             )
                         }
@@ -165,6 +246,8 @@ class MainViewModel(
                 }
                 is LocalCheckpointResult.Rejected -> {
                     runtimeCoordinator.closeSession()
+                    RuntimeSessionStore.cachedVerifiedReady = null
+                    RuntimeSessionStore.cachedHardwareSummary = null
                     val dlState = downloadManager.inspectManifestState(
                         manifest = ModelCatalog.PrimaryExl3Manifest,
                         verifyDigests = false,
@@ -183,12 +266,16 @@ class MainViewModel(
                             modelAvailability = effState,
                             isInferenceWired = false,
                             isPreviewShellMode = true,
+                            isModelLoading = false,
+                            modelLoadError = localScan.reason,
                             hardwareSummary = "$backendLabel Probe OK · Checkpoint Unverified",
                         )
                     }
                 }
                 LocalCheckpointResult.NoneFound -> {
                     runtimeCoordinator.closeSession()
+                    RuntimeSessionStore.cachedVerifiedReady = null
+                    RuntimeSessionStore.cachedHardwareSummary = null
                     val previewSummary = when {
                         probeJson.contains("Adreno", ignoreCase = true) -> "Adreno Probe OK · Inference Pending"
                         probeJson.contains("vulkan", ignoreCase = true) -> "Vulkan Probe OK · Inference Pending"
@@ -198,6 +285,8 @@ class MainViewModel(
                         it.copy(
                             isInferenceWired = false,
                             isPreviewShellMode = true,
+                            isModelLoading = false,
+                            modelLoadError = null,
                             hardwareSummary = previewSummary,
                         )
                     }
@@ -640,9 +729,9 @@ class MainViewModel(
         downloadJob?.cancel()
         cancelRequested.set(true)
         generationJob?.cancel()
-        runtimeCoordinator.requestShutdown()
-        // An in-flight model load owns the coordinator lock. Release it on the I/O dispatcher.
-        Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { runtimeCoordinator.closeSession() })
+        // Keep the loaded PortableEngine session alive in RuntimeSessionStore across Back + warm relaunch
+        // in the same process; only cancel any active generation turn and stop the foreground service.
+        runtimeCoordinator.cancelGeneration()
         InklingInferenceService.stop(appContext)
         monetizationProvider.shutdown()
     }

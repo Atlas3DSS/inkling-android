@@ -26,6 +26,9 @@ class MainActivity : ComponentActivity() {
                     OnboardingDownloadScreen(
                         availability = uiState.modelAvailability,
                         downloadUrl = uiState.downloadUrlInput,
+                        isModelLoading = uiState.isModelLoading,
+                        hardwareSummary = uiState.hardwareSummary,
+                        modelLoadError = uiState.modelLoadError,
                         onUrlChange = viewModel::updateDownloadUrl,
                         onStartOrResume = viewModel::startOrResumeModelDownload,
                         onPause = viewModel::pauseDownload,
