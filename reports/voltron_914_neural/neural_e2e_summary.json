@@ -1,0 +1,63 @@
+{
+  "topology": "3 real Samsung devices (Galaxy S26 Inkling-2-Mini Brain + Galaxy S24 Ultra SDXS-512 Neural Artist + Galaxy Tab S8+ Kokoro-82M Neural Voice)",
+  "zeroCloud": true,
+  "zeroServerGpu": true,
+  "platoKeyConditioningBytes": 65536,
+  "platoKeyConditioningSha256": "4a039a0e03a99f218ee55fbef993411aa634702446ab444abce00576a775d6ed",
+  "brain": {
+    "peer": "Galaxy S26",
+    "tokens": 36,
+    "tps": 9.81,
+    "wallMs": 11789.2,
+    "prompt": "A glowing red spaceship streaks across a bruised-orange sky, its crimson light reflecting on snow-capped pines below."
+  },
+  "neuralVoice": {
+    "ok": true,
+    "jobId": "neural-vox-2",
+    "kind": "VOICE",
+    "peerNodeId": "smx800-80434097",
+    "peerDisplayName": "Galaxy Tab S8+",
+    "isSimulatedPeer": false,
+    "workerMode": "neural_kokoro_82m_int8_onnx_v1",
+    "conditioningBytes": 65536,
+    "conditioningSha256": "4a039a0e03a99f218ee55fbef993411aa634702446ab444abce00576a775d6ed",
+    "artifactMime": "audio/wav",
+    "artifactBytes": 385244,
+    "artifactSha256": "e0152bb1e5fa12a6d8f0679e9effefae38bebf93cac88c2865179fa18333fd21",
+    "elapsedMs": 5743.95,
+    "error": "",
+    "lanRttMs": 5965.0,
+    "sampleRateHz": 24000,
+    "durationSec": 8.025,
+    "rmsAmplitude": 0.0711
+  },
+  "neuralImage": {
+    "ok": true,
+    "jobId": "neural-img-2",
+    "kind": "IMAGE",
+    "peerNodeId": "sms928u1-a7f413cd",
+    "peerDisplayName": "Galaxy S24 Ultra",
+    "isSimulatedPeer": false,
+    "workerMode": "neural_sdxs512_q8_gguf_1step_v1",
+    "conditioningBytes": 65536,
+    "conditioningSha256": "4a039a0e03a99f218ee55fbef993411aa634702446ab444abce00576a775d6ed",
+    "artifactMime": "image/png",
+    "artifactBytes": 650375,
+    "artifactSha256": "6aeba3f39109f45b74d528ba69e3eb72118a23b221c082f327d6724e0b786653",
+    "elapsedMs": 37884.68,
+    "error": "",
+    "lanRttMs": 38103.5,
+    "width": 512,
+    "height": 512,
+    "meanRgb": [
+      99.30000305175781,
+      47.29999923706055,
+      62.20000076293945
+    ],
+    "stdRgb": [
+      67.9000015258789,
+      33.400001525878906,
+      38.79999923706055
+    ]
+  }
+}

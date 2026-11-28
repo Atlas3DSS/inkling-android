@@ -183,6 +183,43 @@ bool ends_with_any(const std::string& text, const std::vector<std::string>& stop
   return false;
 }
 
+// Detects exact periodic token loops (e.g. 0.8B repeating the same sentence verbatim).
+// Returns the repeating period in tokens (>0) when triggered, or 0 otherwise.
+int detect_token_repetition_period(const std::vector<llama_token>& toks) {
+  const std::size_t n = toks.size();
+  // Short stutter (1..4 tokens repeated 6x consecutively)
+  for (std::size_t p = 1; p <= 4; ++p) {
+    if (n < p * 6) continue;
+    bool all_match = true;
+    const std::size_t base = n - p * 6;
+    for (std::size_t rep = 1; rep < 6 && all_match; ++rep) {
+      for (std::size_t j = 0; j < p; ++j) {
+        if (toks[base + j] != toks[base + rep * p + j]) {
+          all_match = false;
+          break;
+        }
+      }
+    }
+    if (all_match) return static_cast<int>(p);
+  }
+  // Phrase/sentence loop (5..64 tokens repeated 3x consecutively)
+  const std::size_t max_p = std::min<std::size_t>(64, n / 3);
+  for (std::size_t p = 5; p <= max_p; ++p) {
+    bool all_match = true;
+    const std::size_t base = n - p * 3;
+    for (std::size_t rep = 1; rep < 3 && all_match; ++rep) {
+      for (std::size_t j = 0; j < p; ++j) {
+        if (toks[base + j] != toks[base + rep * p + j]) {
+          all_match = false;
+          break;
+        }
+      }
+    }
+    if (all_match) return static_cast<int>(p);
+  }
+  return 0;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -414,11 +451,23 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
     sess->history_tokens = prompt_tokens;
 
     common_params_sampling sparams;
-    sparams.seed = 42;
+    sparams.seed = (temperature > 0.0f)
+                       ? static_cast<uint32_t>(
+                             std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffffffu)
+                       : 42u;
     sparams.temp = temperature;
-    sparams.top_k = 40;
-    sparams.top_p = 0.95f;
-    sparams.min_p = 0.0f;
+    sparams.top_k = 20;
+    sparams.top_p = 0.85f;
+    sparams.min_p = 0.05f;
+    // Qwen3.5-0.8B collapses into verbatim repetition loops without repeat/presence/DRY penalties.
+    sparams.penalty_last_n = 128;
+    sparams.penalty_repeat = 1.08f;
+    sparams.penalty_freq = 0.0f;
+    sparams.penalty_present = 0.45f;
+    sparams.dry_multiplier = 0.6f;
+    sparams.dry_base = 1.75f;
+    sparams.dry_allowed_length = 4;
+    sparams.dry_penalty_last_n = 256;
     sparams.no_perf = true;
     chat_sess.apply_sampling(sparams);
     if (enable_thinking && !chat_sess.thinking_end_tags().empty() && reasoning_budget_tokens >= 0) {
@@ -461,8 +510,12 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
     const int max_gen = std::min(max_new_tokens, sess->max_ctx - total_prompt - 1);
     int generated = 0;
     bool hit_stop = false;
+    bool hit_repetition_loop = false;
+    int repetition_period = 0;
     bool announced_tool = false;
     std::string raw_generated;
+    std::vector<llama_token> gen_tokens;
+    gen_tokens.reserve(static_cast<std::size_t>(std::max(0, max_gen)));
     common_chat_msg prev_msg;
     prev_msg.role = "assistant";
 
@@ -480,6 +533,7 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
       }
       ++generated;
       sess->history_tokens.push_back(tok);
+      gen_tokens.push_back(tok);
 
       const std::string piece = common_token_to_piece(vocab, tok, /*special=*/true);
       raw_generated += piece;
@@ -510,6 +564,19 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
         hit_stop = true;
         break;
       }
+      if (generated >= 15) {
+        repetition_period = detect_token_repetition_period(gen_tokens);
+        if (repetition_period > 0) {
+          hit_repetition_loop = true;
+          __android_log_print(
+              ANDROID_LOG_WARN,
+              kLogTag,
+              "fast_gen_repetition_loop period=%d gen=%d",
+              repetition_period,
+              generated);
+          break;
+        }
+      }
 
       if (step + 1 < max_gen) {
         llama_batch next_b = llama_batch_get_one(&tok, 1);
@@ -520,12 +587,16 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
     }
     const auto t_dec1 = std::chrono::steady_clock::now();
     gsmpl.reset();
+    if (hit_repetition_loop) {
+      llama_memory_clear(llama_get_memory(sess->ctx), true);
+      sess->history_tokens.clear();
+    }
 
     const double decode_ms = std::chrono::duration<double, std::milli>(t_dec1 - t_dec0).count();
     const double decode_tok_s = (decode_ms > 0.001) ? (static_cast<double>(generated) * 1000.0 / decode_ms) : 0.0;
 
     common_chat_msg final_msg = chat_sess.finish();
-    if (!canceled) {
+    if (!canceled && !hit_repetition_loop) {
       const auto tail_diffs = common_chat_msg_diff::compute_diffs(prev_msg, final_msg);
       for (const auto& d : tail_diffs) {
         if (!deliver_delta(d.reasoning_content_delta, d.content_delta, decode_tok_s)) {
@@ -537,7 +608,11 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
 
     const std::string finish_reason = canceled
                                           ? "canceled"
-                                          : (!final_msg.tool_calls.empty() ? "tool_calls" : (hit_stop ? "stop" : "length"));
+                                          : (hit_repetition_loop
+                                                 ? "repetition_loop"
+                                                 : (!final_msg.tool_calls.empty()
+                                                        ? "tool_calls"
+                                                        : (hit_stop ? "stop" : "length")));
 
     common_json tc_arr = common_json::array();
     int tc_idx = 0;
@@ -595,6 +670,121 @@ Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeGenerateCha
     err["finish_reason"] = "error";
     err["tool_calls"] = common_json::array();
     err["checkpoint_saved"] = false;
+    err["error"] = std::string(e.what());
+    return cpp_to_jstr(env, err.dump_safe());
+  }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_atlas3d_inkling_mobile_runtime_FastTalkerNativeBridge_nativeScoreOptionLogits(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jstring messages_json_j,
+    jstring option_labels_json_j) {
+  auto sess = lookup_session(handle);
+  if (!sess || !sess->ctx || !sess->model) {
+    set_last_error("invalid fast talker session handle");
+    return cpp_to_jstr(env, R"({"ok":false,"error":"invalid fast talker session handle"})");
+  }
+  const std::string messages_str = jstr_to_cpp(env, messages_json_j);
+  const std::string labels_str = jstr_to_cpp(env, option_labels_json_j);
+
+  std::lock_guard<std::mutex> op_lock(sess->op_mu);
+  try {
+    const llama_vocab* vocab = llama_model_get_vocab(sess->model);
+    const common_json lbl_json = common_json::parse(labels_str);
+    if (!lbl_json.is_array() || lbl_json.size() < 2) {
+      throw std::runtime_error("option_labels_json must be a JSON array with >= 2 labels");
+    }
+    std::vector<std::string> option_labels;
+    std::vector<llama_token> option_ids;
+    for (const auto& item : lbl_json) {
+      const std::string lbl = item.get<std::string>();
+      const std::vector<llama_token> toks = common_tokenize(vocab, lbl, /*add_special=*/false, /*parse_special=*/false);
+      if (toks.size() != 1) {
+        throw std::runtime_error("Option label '" + lbl + "' is not a single token (fail-closed, zero floor imputation)");
+      }
+      option_labels.push_back(lbl);
+      option_ids.push_back(toks[0]);
+    }
+
+    common_chat_templates_inputs inputs;
+    inputs.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages_str));
+    inputs.use_jinja = true;
+    inputs.add_generation_prompt = true;
+    inputs.enable_thinking = false;
+    inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+
+    common_chat_session chat_sess(sess->templates.get(), vocab, inputs);
+    const std::string prompt_text = chat_sess.prompt().str();
+    std::vector<llama_token> prompt_tokens = common_tokenize(vocab, prompt_text, /*add_special=*/true, /*parse_special=*/true);
+    if (prompt_tokens.empty() || static_cast<int>(prompt_tokens.size()) >= sess->max_ctx - 4) {
+      throw std::runtime_error("invalid or overlong prompt for single-pass decision scoring");
+    }
+
+    llama_memory_clear(llama_get_memory(sess->ctx), true);
+    sess->history_tokens.clear();
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int n_tok = static_cast<int>(prompt_tokens.size());
+    for (int off = 0; off < n_tok; off += sess->n_batch) {
+      const int chunk = std::min(sess->n_batch, n_tok - off);
+      llama_batch batch = llama_batch_get_one(prompt_tokens.data() + off, chunk);
+      if (llama_decode(sess->ctx, batch) != 0) {
+        throw std::runtime_error("llama_decode failed during single-pass option scoring");
+      }
+    }
+    const float* logits = llama_get_logits_ith(sess->ctx, -1);
+    if (!logits) throw std::runtime_error("llama_get_logits_ith returned null");
+    const auto t1 = std::chrono::steady_clock::now();
+    const double prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    std::vector<double> raw_logits(option_ids.size());
+    double max_l = -1e300;
+    for (std::size_t i = 0; i < option_ids.size(); ++i) {
+      const double v = static_cast<double>(logits[option_ids[i]]);
+      if (!std::isfinite(v)) throw std::runtime_error("non-finite logit encountered");
+      raw_logits[i] = v;
+      if (v > max_l) max_l = v;
+    }
+    double sum_exp = 0.0;
+    std::vector<double> probs(option_ids.size());
+    for (std::size_t i = 0; i < option_ids.size(); ++i) {
+      probs[i] = std::exp(raw_logits[i] - max_l);
+      sum_exp += probs[i];
+    }
+    for (double& p : probs) p /= sum_exp;
+
+    common_json out = common_json::object();
+    out["ok"] = true;
+    out["backend"] = "llama-kleidiai-native-jni";
+    out["method"] = "single_pass_option_logits";
+    out["floor_imputation_used"] = false;
+    out["num_prefill_calls"] = 1;
+    out["prompt_tokens"] = n_tok;
+    out["prefill_ms"] = prefill_ms;
+    common_json j_lbls = common_json::array();
+    common_json j_ids = common_json::array();
+    common_json j_logits = common_json::array();
+    common_json j_probs = common_json::array();
+    for (std::size_t i = 0; i < option_ids.size(); ++i) {
+      j_lbls.push_back(option_labels[i]);
+      j_ids.push_back(static_cast<int>(option_ids[i]));
+      j_logits.push_back(raw_logits[i]);
+      j_probs.push_back(probs[i]);
+    }
+    out["option_labels"] = j_lbls;
+    out["option_token_ids"] = j_ids;
+    out["raw_logits"] = j_logits;
+    out["option_probs"] = j_probs;
+    out["error"] = "";
+    set_last_error("");
+    return cpp_to_jstr(env, out.dump_safe());
+  } catch (const std::exception& e) {
+    set_last_error(e.what());
+    common_json err = common_json::object();
+    err["ok"] = false;
     err["error"] = std::string(e.what());
     return cpp_to_jstr(env, err.dump_safe());
   }

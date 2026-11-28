@@ -16,7 +16,7 @@ android {
         versionCode = 1
         versionName = "0.2.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.atlas3d.inkling.mobile.runtime.FastTalkerDecisionJniInstrumentation"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -117,6 +117,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    // On-device neural TTS worker (Kokoro-82M INT8 ONNX, Apache 2.0) for #914 Voltron Local Multimedia Studio.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     // Play Store distribution ONLY: AdMob banner + Play Billing USD 1.00 non-consumable IAP.
     // OSS builds receive zero Google Mobile Ads, Billing, or AD_ID dependencies.

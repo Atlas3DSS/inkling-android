@@ -1,0 +1,21 @@
+{
+  "contract": "VPKE v1 (voltron-plato-cond-packet/v1)",
+  "python_reference": "/mnt/storage/omni_platos_keys_images/loaders/platos_key_schema.py",
+  "kotlin_implementation": "/home/orwel/dev_genius/engines/inkling-android/android/app/src/main/kotlin/com/atlas3d/inkling/mobile/runtime/VoltronPlatoKeyPacket.kt",
+  "voltron_endpoint": "POST /v1/voltron/media (fail-closed VPKE v1 verification wired in VoltronArrayManager.kt)",
+  "test_shape": [
+    64,
+    2560
+  ],
+  "valid_len": 42,
+  "target_id": "z_image_turbo",
+  "target_encoder_id": "Qwen/Qwen3-4B",
+  "source_layer": -2,
+  "pre_cap_embedder": true,
+  "donor_forbidden_coord_d2027_zero_masked": true,
+  "total_bytes": 328233,
+  "packet_sha256": "0a01d5cfc284007fb0cb1cb1d77a27886c4aefb10aebe4008eab507c73afefe2",
+  "payload_sha256": "5bdcd544bc93f9e346c0fef85e9bec6308ba6a9b86a9dfa783ad39b6314017b3",
+  "python_kotlin_byte_identical": true,
+  "android_jvm_unit_tests": "30/30 passed (round-trip, tamper SHA-256 rejection, NaN FP16 rejection, <=2 MiB cap)"
+}

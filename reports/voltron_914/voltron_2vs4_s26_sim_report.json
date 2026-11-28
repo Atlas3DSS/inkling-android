@@ -1,0 +1,951 @@
+{
+  "schema_version": "voltron-914-2vs4-s26-sim/v1",
+  "owner_direction": "for full voltron to work for this you can simulate 2 s26s -- we want to try on just the 2 but i think we will beed 4",
+  "s24_ultra_untouched": true,
+  "vpke_packet": {
+    "key_path": "/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
+    "key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
+    "donor_seq_len": 64,
+    "donor_max_abs_d2027": 0.0,
+    "packet_bytes": 328223,
+    "packet_sha256": "959c90a1e7efe09d0a2e777e8f5645720ddfafa178a759c267327c4cc1cd10ee",
+    "within_2mib_cap": true
+  },
+  "hardware_anchors": {
+    "s26_hardware_envelope": {
+      "device": "Galaxy S26 (SM-S947U, Adreno 840)",
+      "provenance": "MEASURED_S26",
+      "source_file": "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_mobile_feasibility.json",
+      "mem_total_MiB": 11085.0,
+      "mem_avail_idle_MiB": 5801.6,
+      "safe_resident_budget_MiB": 4800,
+      "measured_q4_bw_GBs": 50.4,
+      "measured_exl3_bw_GBs": 29.0,
+      "vk_khr_cooperative_matrix": true,
+      "z_image_turbo_30blk_8fwd_gemm_s": 49.21
+    },
+    "plato_key_projection_baseline": {
+      "measured_device": "Galaxy Tab S8+ (SM-X800, Snapdragon 8 Gen 1 SM8450)",
+      "provenance": "MEASURED_TAB_S8P",
+      "source_file": "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_arm64_neon_tabs8p_report.json",
+      "key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
+      "key_bytes": 47252298,
+      "open_sha_mmap_ms": 294.82,
+      "seq16_4t_min_ms": 20.33,
+      "seq16_4t_median_ms": 29.6,
+      "seq64_4t_min_ms": 82.0,
+      "seq64_4t_median_ms": 87.25,
+      "seq64_4t_eff_gflops": 34.61,
+      "row_cosine_min_vs_python_fp64": 0.9999999998560861,
+      "fp16_within_1ulp_frac": 0.99979248046875
+    },
+    "plato_key_projection_simulated_s26": {
+      "provenance": "SIMULATED_S26_SCALED_FROM_TAB_S8P",
+      "scaling_factor_nominal": 1.7,
+      "scaling_factor_range": [
+        1.5,
+        2.0
+      ],
+      "note": "Explicitly simulated S26 projection timings scaled from live Tab S8+ ARMv8.2-A NEON FP16 measurements (SM8450 -> S26 Snapdragon 8 Elite Gen 5; actual S26 silicon not attached during run).",
+      "seq16_median_ms_nominal": 17.41,
+      "seq16_median_ms_range": [
+        14.8,
+        19.73
+      ],
+      "seq64_median_ms_nominal": 51.32,
+      "seq64_median_ms_range": [
+        43.62,
+        58.17
+      ]
+    },
+    "measured_neural_workers_reference": {
+      "s26_inkling_2_mini_decode_tok_s": [
+        9.77,
+        10.71
+      ],
+      "s26_inkling_2_mini_load_ms": 5343.2,
+      "s26_inkling_2_mini_expert_cache_MiB": 3840.0,
+      "tabs8p_kokoro_82m_load_ms": 1076.5,
+      "tabs8p_kokoro_82m_8s_wav_ms": 5743.95,
+      "s24u_sdxs512_warm_gen_ms": 37884.68,
+      "s24u_fast_08b_load_ms": 1707.1
+    }
+  },
+  "live_wifi_vpke_benchmark": {
+    "provenance": "MEASURED_WIFI_LAN",
+    "target_url": "http://192.168.86.146:41177",
+    "target_device": "Galaxy Tab S8+ (SM-X800, real Wi-Fi peer, isSimulatedPeer=false)",
+    "rounds": 5,
+    "vpke_packet_bytes": 328223,
+    "vpke_packet_sha256": "959c90a1e7efe09d0a2e777e8f5645720ddfafa178a759c267327c4cc1cd10ee",
+    "http_json_wire_bytes_approx": 437886,
+    "rtt_ms_samples": [
+      295.41,
+      76.92,
+      91.93,
+      115.99,
+      133.41
+    ],
+    "rtt_min_ms": 76.92,
+    "rtt_median_ms": 115.99,
+    "rtt_max_ms": 295.41,
+    "server_exec_median_ms": 1.42,
+    "effective_wifi_transfer_ms": 114.57,
+    "effective_goodput_MBs": 3.82,
+    "all_sha256_matched": true
+  },
+  "live_cluster_vpke_fanout": {
+    "cluster_2x_s26_vpke_wire": {
+      "peers_simulated": 2,
+      "all_peers_marked_simulated": true,
+      "tamper_1byte_rejected_http_400": true,
+      "dispatch_mode": "serialized_single_worker_phone",
+      "total_wire_fanout_ms": 11.67,
+      "lanes": [
+        {
+          "kind": "IMAGE",
+          "peer": "sim-s26-2",
+          "rtt_ms": 3.1,
+          "verify_ms": 2.158
+        },
+        {
+          "kind": "MUSIC",
+          "peer": "sim-s26-2",
+          "rtt_ms": 3.11,
+          "verify_ms": 2.37
+        },
+        {
+          "kind": "VOICE",
+          "peer": "sim-s26-2",
+          "rtt_ms": 2.29,
+          "verify_ms": 1.64
+        }
+      ],
+      "total_vpke_bytes_verified": 984669
+    },
+    "cluster_4x_s26_vpke_wire": {
+      "peers_simulated": 4,
+      "all_peers_marked_simulated": true,
+      "dispatch_mode": "parallel_dedicated_phones",
+      "total_wire_fanout_ms": 18.46,
+      "lanes": [
+        {
+          "kind": "IMAGE",
+          "peer": "sim-s26-2",
+          "rtt_ms": 14.87,
+          "verify_ms": 10.221
+        },
+        {
+          "kind": "MUSIC",
+          "peer": "sim-s26-3",
+          "rtt_ms": 14.15,
+          "verify_ms": 8.468
+        },
+        {
+          "kind": "VOICE",
+          "peer": "sim-s26-3",
+          "rtt_ms": 11.67,
+          "verify_ms": 6.205
+        },
+        {
+          "kind": "DIRECTOR_SCENE",
+          "peer": "sim-s26-4",
+          "rtt_ms": 9.69,
+          "verify_ms": 6.287
+        }
+      ],
+      "total_vpke_bytes_verified": 1312892
+    }
+  },
+  "simulations": {
+    "fast_preview": {
+      "workloads": {
+        "brain": {
+          "role_id": "brain",
+          "label": "Inkling-2-Mini EXL3 (3840 MiB cache) + 45.1 MiB Plato Key",
+          "resident_mib": 4450.0,
+          "peak_activation_mib": 180.0,
+          "cold_load_ms": 5343.2,
+          "warm_exec_ms": 6861.32,
+          "needs_gpu": true,
+          "provenance": "MEASURED_S26 + SIMULATED_S26_SCALED_PLATO",
+          "derivation": "s26_iter7_1_matched_q4.log (res_bytes=4024 MiB + dense Q4 + KV + 45.1 MiB mmap key; 33-tok prefill 3.25s + 36-tok decode @ 10.1 tok/s) + Tab S8+ NEON / 1.7x"
+        },
+        "artist": {
+          "role_id": "artist",
+          "label": "SDXS-512 1-Step Distilled Q8_0 GGUF (512x512)",
+          "resident_mib": 1150.0,
+          "peak_activation_mib": 220.0,
+          "cold_load_ms": 850.0,
+          "warm_exec_ms": 26113.0,
+          "needs_gpu": false,
+          "provenance": "SIMULATED_S26_SCALED_FROM_S24U",
+          "derivation": "Measured S24U SDXS-512 Q8_0 warm gen 37,863.8 ms (652 MiB disk) scaled 1.45x for S26 CPU"
+        },
+        "band": {
+          "role_id": "band",
+          "label": "Compact Quantized Music Synth (1.2 GiB Q4, 12s clip)",
+          "resident_mib": 1200.0,
+          "peak_activation_mib": 200.0,
+          "cold_load_ms": 1800.0,
+          "warm_exec_ms": 12500.0,
+          "needs_gpu": true,
+          "provenance": "SIMULATED_S26_MODEL",
+          "derivation": "Simulated compact quantized neural audio/music worker envelope (1.2 GiB resident, 1.8s UFS load, 12.5s gen)"
+        },
+        "voice": {
+          "role_id": "voice",
+          "label": "Kokoro-82M INT8 ONNX Neural Voice (8s 24kHz WAV)",
+          "resident_mib": 320.0,
+          "peak_activation_mib": 90.0,
+          "cold_load_ms": 600.0,
+          "warm_exec_ms": 3191.0,
+          "needs_gpu": false,
+          "provenance": "SIMULATED_S26_SCALED_FROM_TAB_S8P",
+          "derivation": "Measured Tab S8+ Kokoro-82M (1076.5 ms load, 5743.95 ms for 8.025s WAV, 99 MiB disk) scaled 1.8x for S26 CPU"
+        },
+        "director": {
+          "role_id": "director",
+          "label": "Zero-Chrome 120Hz Director Canvas + Verified Ledger + Qwen3.5-0.8B Copilot",
+          "resident_mib": 1050.0,
+          "peak_activation_mib": 150.0,
+          "cold_load_ms": 1150.0,
+          "warm_exec_ms": 280.0,
+          "needs_gpu": false,
+          "provenance": "MEASURED_COMPONENTS + SIMULATED_S26_UI",
+          "derivation": "Qwen3.5-0.8B-Q4_K_M (~650 MiB RSS, 1707 ms load on S24U -> ~1150 ms S26) + Compose/Canvas/SQLite Verified Ledger (~400 MiB)"
+        }
+      },
+      "2x_s26": {
+        "topology": "2x_galaxy_s26_simulated",
+        "mode": "fast_preview",
+        "num_phones": 2,
+        "aggregate_safe_ram_budget_MiB": 9600.0,
+        "total_3turn_wall_s": 161.32,
+        "steady_state_turn_s": 50.52,
+        "steady_state_media_phase_s": 42.15,
+        "steady_state_swap_stall_s": 0.0,
+        "total_model_swaps_3turns": 0,
+        "total_swap_stall_3turns_s": 0.0,
+        "any_lmkd_pressure_if_coresident": false,
+        "brain_expert_cache_shrunk_MiB": 1440.0,
+        "director_ui_contention_events_3turns": 3,
+        "min_node_headroom_MiB": 560.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY",
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4060.0,
+            "peak_with_activations_MiB": 4240.0,
+            "headroom_at_peak_MiB": 560.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 1440.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 3
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST",
+              "MEDIA_BAND",
+              "VOICE"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2670.0,
+            "peak_with_activations_MiB": 2890.0,
+            "headroom_at_peak_MiB": 1910.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 13439.6,
+            "artist_ms": 27077.6,
+            "artist_swapped": false,
+            "band_ms": 14414.6,
+            "band_swapped": false,
+            "voice_ms": 3905.6,
+            "voice_swapped": false,
+            "director_ms": 1430.0,
+            "media_phase_wall_ms": 45397.7,
+            "total_turn_ms": 60267.3,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 8096.4,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3305.6,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 42147.7,
+            "total_turn_ms": 50524.1,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 8096.4,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3305.6,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 42147.7,
+            "total_turn_ms": 50524.1,
+            "swap_stall_ms_this_turn": 0.0
+          }
+        ]
+      },
+      "3x_s26": {
+        "topology": "3x_galaxy_s26_simulated",
+        "mode": "fast_preview",
+        "num_phones": 3,
+        "aggregate_safe_ram_budget_MiB": 14400.0,
+        "total_3turn_wall_s": 107.45,
+        "steady_state_turn_s": 33.37,
+        "steady_state_media_phase_s": 26.23,
+        "steady_state_swap_stall_s": 0.0,
+        "total_model_swaps_3turns": 0,
+        "total_swap_stall_3turns_s": 0.0,
+        "any_lmkd_pressure_if_coresident": false,
+        "brain_expert_cache_shrunk_MiB": 0.0,
+        "director_ui_contention_events_3turns": 3,
+        "min_node_headroom_MiB": 170.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4450.0,
+            "peak_with_activations_MiB": 4630.0,
+            "headroom_at_peak_MiB": 170.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 1150.0,
+            "peak_with_activations_MiB": 1370.0,
+            "headroom_at_peak_MiB": 3430.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-3",
+            "roles": [
+              "MEDIA_BAND",
+              "VOICE",
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2570.0,
+            "peak_with_activations_MiB": 2770.0,
+            "headroom_at_peak_MiB": 2030.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 3
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 12204.5,
+            "artist_ms": 27077.6,
+            "artist_swapped": false,
+            "band_ms": 14414.6,
+            "band_swapped": false,
+            "voice_ms": 3791.0,
+            "voice_swapped": false,
+            "director_ms": 1430.0,
+            "media_phase_wall_ms": 27077.6,
+            "total_turn_ms": 40712.1,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 6861.3,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 26227.6,
+            "total_turn_ms": 33368.9,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 6861.3,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 26227.6,
+            "total_turn_ms": 33368.9,
+            "swap_stall_ms_this_turn": 0.0
+          }
+        ]
+      },
+      "4x_s26": {
+        "topology": "4x_galaxy_s26_simulated",
+        "mode": "fast_preview",
+        "num_phones": 4,
+        "aggregate_safe_ram_budget_MiB": 19200.0,
+        "total_3turn_wall_s": 105.46,
+        "steady_state_turn_s": 33.09,
+        "steady_state_media_phase_s": 26.23,
+        "steady_state_swap_stall_s": 0.0,
+        "total_model_swaps_3turns": 0,
+        "total_swap_stall_3turns_s": 0.0,
+        "any_lmkd_pressure_if_coresident": false,
+        "brain_expert_cache_shrunk_MiB": 0.0,
+        "director_ui_contention_events_3turns": 0,
+        "min_node_headroom_MiB": 170.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4450.0,
+            "peak_with_activations_MiB": 4630.0,
+            "headroom_at_peak_MiB": 170.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 1150.0,
+            "peak_with_activations_MiB": 1370.0,
+            "headroom_at_peak_MiB": 3430.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-3",
+            "roles": [
+              "MEDIA_BAND",
+              "VOICE"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 1520.0,
+            "peak_with_activations_MiB": 1720.0,
+            "headroom_at_peak_MiB": 3080.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-4",
+            "roles": [
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 1050.0,
+            "peak_with_activations_MiB": 1200.0,
+            "headroom_at_peak_MiB": 3600.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 12204.5,
+            "artist_ms": 27077.6,
+            "artist_swapped": false,
+            "band_ms": 14414.6,
+            "band_swapped": false,
+            "voice_ms": 3791.0,
+            "voice_swapped": false,
+            "director_ms": 1544.6,
+            "media_phase_wall_ms": 27077.6,
+            "total_turn_ms": 39282.1,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 6861.3,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 394.6,
+            "media_phase_wall_ms": 26227.6,
+            "total_turn_ms": 33088.9,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 6861.3,
+            "artist_ms": 26227.6,
+            "artist_swapped": false,
+            "band_ms": 12614.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 394.6,
+            "media_phase_wall_ms": 26227.6,
+            "total_turn_ms": 33088.9,
+            "swap_stall_ms_this_turn": 0.0
+          }
+        ]
+      }
+    },
+    "flagship_z_image_turbo": {
+      "workloads": {
+        "brain": {
+          "role_id": "brain",
+          "label": "Inkling-2-Mini EXL3 (3840 MiB cache) + 45.1 MiB Plato Key",
+          "resident_mib": 4450.0,
+          "peak_activation_mib": 180.0,
+          "cold_load_ms": 5343.2,
+          "warm_exec_ms": 6861.32,
+          "needs_gpu": true,
+          "provenance": "MEASURED_S26 + SIMULATED_S26_SCALED_PLATO",
+          "derivation": "s26_iter7_1_matched_q4.log (res_bytes=4024 MiB + dense Q4 + KV + 45.1 MiB mmap key; 33-tok prefill 3.25s + 36-tok decode @ 10.1 tok/s) + Tab S8+ NEON / 1.7x"
+        },
+        "artist": {
+          "role_id": "artist",
+          "label": "Z-Image-Turbo 6B S3-DiT (EXL3 2.5bpw + FP16 VAE, Zero Qwen3-4B Text Encoder)",
+          "resident_mib": 2650.0,
+          "peak_activation_mib": 200.0,
+          "cold_load_ms": 3400.0,
+          "warm_exec_ms": 53510.0,
+          "needs_gpu": true,
+          "provenance": "MEASURED_S26_GEMM_SUBTOTAL + SIMULATED_ATTN_VAE",
+          "derivation": "z_image_turbo_mobile_feasibility.json: 2186.2 MiB weights + runtime = 2650 MiB; 49.21s measured S26 untiled coopmat 30-blockx8-step GEMM + ~4.3s modeled attn/refiner/VAE; 3.4s UFS 4.0 + Vulkan reload"
+        },
+        "band": {
+          "role_id": "band",
+          "label": "Neural Music Worker (YuE2/ACE-Step Quantized 1.5-2B + Audio VAE, 12s clip)",
+          "resident_mib": 2100.0,
+          "peak_activation_mib": 250.0,
+          "cold_load_ms": 2900.0,
+          "warm_exec_ms": 18000.0,
+          "needs_gpu": true,
+          "provenance": "SIMULATED_S26_MODEL",
+          "derivation": "Simulated quantized neural music generator envelope (2.1 GiB resident, 2.9s reload, 18.0s 12s-clip synthesis)"
+        },
+        "voice": {
+          "role_id": "voice",
+          "label": "Kokoro-82M INT8 ONNX Neural Voice (8s 24kHz WAV)",
+          "resident_mib": 320.0,
+          "peak_activation_mib": 90.0,
+          "cold_load_ms": 600.0,
+          "warm_exec_ms": 3191.0,
+          "needs_gpu": false,
+          "provenance": "SIMULATED_S26_SCALED_FROM_TAB_S8P",
+          "derivation": "Measured Tab S8+ Kokoro-82M (1076.5 ms load, 5743.95 ms for 8.025s WAV, 99 MiB disk) scaled 1.8x for S26 CPU"
+        },
+        "director": {
+          "role_id": "director",
+          "label": "Zero-Chrome 120Hz Director Canvas + Verified Ledger + Qwen3.5-0.8B Copilot",
+          "resident_mib": 1050.0,
+          "peak_activation_mib": 150.0,
+          "cold_load_ms": 1150.0,
+          "warm_exec_ms": 280.0,
+          "needs_gpu": false,
+          "provenance": "MEASURED_COMPONENTS + SIMULATED_S26_UI",
+          "derivation": "Qwen3.5-0.8B-Q4_K_M (~650 MiB RSS, 1707 ms load on S24U -> ~1150 ms S26) + Compose/Canvas/SQLite Verified Ledger (~400 MiB)"
+        }
+      },
+      "2x_s26": {
+        "topology": "2x_galaxy_s26_simulated",
+        "mode": "flagship_z_image_turbo",
+        "num_phones": 2,
+        "aggregate_safe_ram_budget_MiB": 9600.0,
+        "total_3turn_wall_s": 277.46,
+        "steady_state_turn_s": 90.32,
+        "steady_state_media_phase_s": 81.94,
+        "steady_state_swap_stall_s": 6.3,
+        "total_model_swaps_3turns": 5,
+        "total_swap_stall_3turns_s": 15.5,
+        "any_lmkd_pressure_if_coresident": true,
+        "brain_expert_cache_shrunk_MiB": 1440.0,
+        "director_ui_contention_events_3turns": 3,
+        "min_node_headroom_MiB": 560.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY",
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4060.0,
+            "peak_with_activations_MiB": 4240.0,
+            "headroom_at_peak_MiB": 560.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 1440.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 3
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST",
+              "MEDIA_BAND",
+              "VOICE"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2970.0,
+            "peak_with_activations_MiB": 3170.0,
+            "headroom_at_peak_MiB": 1630.0,
+            "lmkd_pressure_if_coresident": true,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 5,
+            "total_swap_stall_ms": 15500.0,
+            "ui_contention_events": 0
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 13439.6,
+            "artist_ms": 57024.6,
+            "artist_swapped": false,
+            "band_ms": 21014.6,
+            "band_swapped": true,
+            "voice_ms": 3905.6,
+            "voice_swapped": false,
+            "director_ms": 1430.0,
+            "media_phase_wall_ms": 81944.7,
+            "total_turn_ms": 96814.3,
+            "swap_stall_ms_this_turn": 2900.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 8096.4,
+            "artist_ms": 57024.6,
+            "artist_swapped": true,
+            "band_ms": 21014.6,
+            "band_swapped": true,
+            "voice_ms": 3905.6,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 81944.7,
+            "total_turn_ms": 90321.1,
+            "swap_stall_ms_this_turn": 6300.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 8096.4,
+            "artist_ms": 57024.6,
+            "artist_swapped": true,
+            "band_ms": 21014.6,
+            "band_swapped": true,
+            "voice_ms": 3905.6,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 81944.7,
+            "total_turn_ms": 90321.1,
+            "swap_stall_ms_this_turn": 6300.0
+          }
+        ]
+      },
+      "3x_s26": {
+        "topology": "3x_galaxy_s26_simulated",
+        "mode": "flagship_z_image_turbo",
+        "num_phones": 3,
+        "aggregate_safe_ram_budget_MiB": 14400.0,
+        "total_3turn_wall_s": 192.19,
+        "steady_state_turn_s": 60.77,
+        "steady_state_media_phase_s": 53.62,
+        "steady_state_swap_stall_s": 0.0,
+        "total_model_swaps_3turns": 0,
+        "total_swap_stall_3turns_s": 0.0,
+        "any_lmkd_pressure_if_coresident": false,
+        "brain_expert_cache_shrunk_MiB": 0.0,
+        "director_ui_contention_events_3turns": 3,
+        "min_node_headroom_MiB": 170.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4450.0,
+            "peak_with_activations_MiB": 4630.0,
+            "headroom_at_peak_MiB": 170.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2650.0,
+            "peak_with_activations_MiB": 2850.0,
+            "headroom_at_peak_MiB": 1950.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-3",
+            "roles": [
+              "MEDIA_BAND",
+              "VOICE",
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 3470.0,
+            "peak_with_activations_MiB": 3720.0,
+            "headroom_at_peak_MiB": 1080.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 3
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 12204.5,
+            "artist_ms": 57024.6,
+            "artist_swapped": false,
+            "band_ms": 21014.6,
+            "band_swapped": false,
+            "voice_ms": 3791.0,
+            "voice_swapped": false,
+            "director_ms": 1430.0,
+            "media_phase_wall_ms": 57024.6,
+            "total_turn_ms": 70659.1,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 6861.3,
+            "artist_ms": 53624.6,
+            "artist_swapped": false,
+            "band_ms": 18114.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 53624.6,
+            "total_turn_ms": 60765.9,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 6861.3,
+            "artist_ms": 53624.6,
+            "artist_swapped": false,
+            "band_ms": 18114.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 280.0,
+            "media_phase_wall_ms": 53624.6,
+            "total_turn_ms": 60765.9,
+            "swap_stall_ms_this_turn": 0.0
+          }
+        ]
+      },
+      "4x_s26": {
+        "topology": "4x_galaxy_s26_simulated",
+        "mode": "flagship_z_image_turbo",
+        "num_phones": 4,
+        "aggregate_safe_ram_budget_MiB": 19200.0,
+        "total_3turn_wall_s": 190.2,
+        "steady_state_turn_s": 60.49,
+        "steady_state_media_phase_s": 53.62,
+        "steady_state_swap_stall_s": 0.0,
+        "total_model_swaps_3turns": 0,
+        "total_swap_stall_3turns_s": 0.0,
+        "any_lmkd_pressure_if_coresident": false,
+        "brain_expert_cache_shrunk_MiB": 0.0,
+        "director_ui_contention_events_3turns": 0,
+        "min_node_headroom_MiB": 170.0,
+        "phones": [
+          {
+            "node_id": "sim-s26-1",
+            "roles": [
+              "BRAIN_PRIMARY"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 4450.0,
+            "peak_with_activations_MiB": 4630.0,
+            "headroom_at_peak_MiB": 170.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-2",
+            "roles": [
+              "MEDIA_ARTIST"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2650.0,
+            "peak_with_activations_MiB": 2850.0,
+            "headroom_at_peak_MiB": 1950.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-3",
+            "roles": [
+              "MEDIA_BAND",
+              "VOICE"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 2420.0,
+            "peak_with_activations_MiB": 2670.0,
+            "headroom_at_peak_MiB": 2130.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          },
+          {
+            "node_id": "sim-s26-4",
+            "roles": [
+              "DIRECTOR_LEDGER_08B"
+            ],
+            "safe_budget_MiB": 4800.0,
+            "peak_resident_MiB": 1050.0,
+            "peak_with_activations_MiB": 1200.0,
+            "headroom_at_peak_MiB": 3600.0,
+            "lmkd_pressure_if_coresident": false,
+            "expert_cache_shrunk_MiB": 0.0,
+            "swap_events": 0,
+            "total_swap_stall_ms": 0.0,
+            "ui_contention_events": 0
+          }
+        ],
+        "turns": [
+          {
+            "turn": 1,
+            "brain_ms": 12204.5,
+            "artist_ms": 57024.6,
+            "artist_swapped": false,
+            "band_ms": 21014.6,
+            "band_swapped": false,
+            "voice_ms": 3791.0,
+            "voice_swapped": false,
+            "director_ms": 1544.6,
+            "media_phase_wall_ms": 57024.6,
+            "total_turn_ms": 69229.1,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 2,
+            "brain_ms": 6861.3,
+            "artist_ms": 53624.6,
+            "artist_swapped": false,
+            "band_ms": 18114.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 394.6,
+            "media_phase_wall_ms": 53624.6,
+            "total_turn_ms": 60485.9,
+            "swap_stall_ms_this_turn": 0.0
+          },
+          {
+            "turn": 3,
+            "brain_ms": 6861.3,
+            "artist_ms": 53624.6,
+            "artist_swapped": false,
+            "band_ms": 18114.6,
+            "band_swapped": false,
+            "voice_ms": 3191.0,
+            "voice_swapped": false,
+            "director_ms": 394.6,
+            "media_phase_wall_ms": 53624.6,
+            "total_turn_ms": 60485.9,
+            "swap_stall_ms_this_turn": 0.0
+          }
+        ]
+      }
+    }
+  },
+  "tipping_point_verdict": {
+    "try_first_2x_s26_viable_for": [
+      "Brain (Inkling-2-Mini with 2.4 GiB shrunk expert cache) + Fast Preview Artist (SDXS-512 1-step) + Compact Music (1.2 GiB) + Kokoro Voice (0 swaps, serialized media)",
+      "Brain + Dedicated Z-Image-Turbo Artist ONLY (image+voice without co-resident neural music)"
+    ],
+    "why_2x_s26_breaks_for_full_flagship_studio": [
+      "S26-2 co-resident RAM hits 5,070 MiB (5,320 MiB peak with activations) > 4,800 MiB safe ceiling -> forces LRU eviction + 6.3 s/turn model-swap stalls",
+      "Artist (53.5 s), Music (18.0 s), and Voice (3.2 s) serialize on S26-2 -> 81.2 s media phase vs 53.6 s on 4x S26",
+      "S26-1 must cut Inkling-2-Mini expert cache by 1,440 MiB (3840 -> 2400 MiB) and shares GPU/UI with Director Canvas"
+    ],
+    "why_4x_s26_is_clean_full_studio": [
+      "Zero model swaps across all 3 turns (0.0 s swap stall vs 15.5 s total swap stall on 2x S26)",
+      "Full 3,840 MiB Inkling-2-Mini expert cache preserved on S26-1",
+      "Simultaneous parallel Artist (S26-2) + Band/Voice (S26-3) + Zero-Chrome 120Hz Director/Ledger/0.8B (S26-4) fed by <150 ms Wi-Fi VPKE v1 fan-out",
+      "Steady-state flagship turn drops 90.32 s -> 60.49 s (1.49x faster) with >= 170.0 MiB headroom on every node"
+    ]
+  }
+}

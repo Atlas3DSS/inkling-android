@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
                         onArrayModeChange = viewModel::setArrayRoutingMode,
                         onHomeBrainUrlChange = viewModel::updateHomeBrainUrlInput,
                         onSaveAndTestHomeBrain = viewModel::saveAndTestHomeBrainUrl,
+                        onToggleVoltronMesh = viewModel::setVoltronMeshEnabled,
+                        onOpenSmartViewCast = viewModel::launchSmartViewCast,
                         onSelectConversation = viewModel::selectConversation,
                         onNewConversation = viewModel::createNewConversation,
                         onOpenModelSetup = viewModel::reopenModelSetup,

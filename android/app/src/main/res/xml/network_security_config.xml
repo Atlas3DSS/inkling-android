@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Local-LAN Voltron peer-to-peer mesh (/v1/voltron/*), #872 Home Brain LAN servers,
+        and local LAN checkpoint mirrors use RFC1918 IP addresses (192.168.x.x / 10.x.x.x / 172.16-31.x.x),
+        which Android domain-config cannot match by CIDR wildcard.
+        App code enforces strict private-LAN-only guards (VoltronWireProtocol.isLocalLanIpOrLoopback
+        and HomeBrainClient.isLocalLanUrl); all public web search uses HTTPS.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

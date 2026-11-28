@@ -73,12 +73,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -113,6 +117,8 @@ fun ChatScreen(
     onArrayModeChange: (ArrayRoutingMode) -> Unit,
     onHomeBrainUrlChange: (String) -> Unit,
     onSaveAndTestHomeBrain: () -> Unit,
+    onToggleVoltronMesh: (Boolean) -> Unit = {},
+    onOpenSmartViewCast: () -> Unit = {},
     onSelectConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
     onOpenModelSetup: () -> Unit,
@@ -123,6 +129,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
     val activity = context as? Activity
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -144,9 +151,11 @@ fun ChatScreen(
     }
 
     val messages = uiState.activeConversation?.messages.orEmpty()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(messages.size, lastMsg?.text?.length, lastMsg?.fastPreview?.length) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+            val offset = if (!lastMsg?.text.isNullOrEmpty()) 10_000 else 0
+            listState.animateScrollToItem(messages.lastIndex, scrollOffset = offset)
         }
     }
 
@@ -155,7 +164,7 @@ fun ChatScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = AtlasColors.LightSurface,
-                modifier = Modifier.widthIn(max = 310.dp),
+                modifier = Modifier.widthIn(max = if (isTablet) 380.dp else 310.dp),
             ) {
                 Column(
                     modifier = Modifier
@@ -266,6 +275,117 @@ fun ChatScreen(
                             )
                             TextButton(onClick = onSaveAndTestHomeBrain) {
                                 Text("Test LAN", style = MaterialTheme.typography.labelSmall, color = AtlasColors.BlueSteel)
+                            }
+                        }
+
+                        // Voltron Multi-Phone Quantum Array (#914 / #872): live LAN discovery, dynamic role sharding, TV cast
+                        Surface(
+                            color = Color(0xFFF3F7EC),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, AtlasColors.LimePrimary.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AtlasThinkingLogo(
+                                        isGenerating = uiState.voltronMeshEnabled || uiState.isGenerating,
+                                        logoSize = 18.dp,
+                                    )
+                                    Text(
+                                        text = "Voltron Array",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AtlasColors.CharcoalDark,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Surface(
+                                        color = if (uiState.voltronMeshEnabled) AtlasColors.LimePrimary else AtlasColors.CardWhite,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = if (!uiState.voltronMeshEnabled) BorderStroke(1.dp, AtlasColors.LightGreyDivider) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onToggleVoltronMesh(!uiState.voltronMeshEnabled) },
+                                    ) {
+                                        Text(
+                                            text = if (uiState.voltronMeshEnabled) "Mesh: On" else "Mesh: Off",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AtlasColors.CharcoalDark,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    Surface(
+                                        color = AtlasColors.CardWhite,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, AtlasColors.LightGreyDivider),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onOpenSmartViewCast() },
+                                    ) {
+                                        Text(
+                                            text = "Cast TV",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AtlasColors.BlueSteel,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                val vPlan = uiState.voltronPlan
+                                if (vPlan != null) {
+                                    Text(
+                                        text = vPlan.topologySummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtlasColors.GreenDark,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${vPlan.studioTier.label}: ${vPlan.studioTier.capabilities}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtlasColors.BlueSteel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    vPlan.nodes.forEach { node ->
+                                        val isLocal = node.nodeId == vPlan.localNodeId
+                                        val roles = vPlan.rolesForNode(node.nodeId).joinToString("+") { it.shortTag }
+                                        val shortName = com.atlas3d.inkling.mobile.runtime.VoltronDeviceNames.shortTag(
+                                            node.displayName,
+                                            node.model,
+                                        )
+                                        val ramGb = (node.totalRamMb + 512) / 1024
+                                        val chg = if (node.isCharging) "+" else ""
+                                        val youTag = when {
+                                            isLocal -> " (this)"
+                                            node.isSimulatedPeer -> " (sim)"
+                                            else -> ""
+                                        }
+                                        val roleTag = if (roles.isNotEmpty()) "[$roles] " else ""
+                                        Text(
+                                            text = "$roleTag$shortName$youTag · ${node.socModel.ifBlank { node.model }} · ${ramGb}GB · ${node.batteryPct}%$chg · ${node.thermal.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isLocal) AtlasColors.CharcoalDark else AtlasColors.TextSecondary,
+                                            fontWeight = if (isLocal) FontWeight.Medium else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -382,7 +502,7 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             AtlasThinkingLogo(
-                                isGenerating = uiState.isGenerating,
+                                isGenerating = uiState.isGenerating || uiState.voltronServingPeerLabel.isNotBlank(),
                                 logoSize = 26.dp,
                             )
                             Text(
@@ -448,7 +568,11 @@ fun ChatScreen(
                             )
                         },
                         onTakePhoto = { cameraLauncher.launch(null) },
-                        onSend = onSend,
+                        onSend = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onSend()
+                        },
                         onStop = onStop,
                     )
                     // Single unobtrusive bottom banner on `play` free tier only (empty Unit on `oss`).
@@ -461,6 +585,71 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
+                val vPlanStrip = uiState.voltronPlan
+                if (uiState.voltronServingPeerLabel.isNotBlank()) {
+                    Surface(
+                        color = Color(0xFFE9F3D8),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            AtlasThinkingLogo(isGenerating = true, logoSize = 18.dp)
+                            Text(
+                                text = uiState.voltronServingPeerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AtlasColors.GreenDark,
+                            )
+                        }
+                    }
+                } else if (vPlanStrip != null && vPlanStrip.nodes.size > 1) {
+                    Surface(
+                        color = Color(0xFFF3F7EC),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Surface(
+                                color = AtlasColors.LimePrimary.copy(alpha = 0.28f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = "Voltron · ${vPlanStrip.nodes.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AtlasColors.GreenDark,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                            val rolesBrief = vPlanStrip.assignments.joinToString(" · ") { a ->
+                                val node = vPlanStrip.nodes.firstOrNull { it.nodeId == a.nodeId }
+                                val shortName = com.atlas3d.inkling.mobile.runtime.VoltronDeviceNames.shortTag(
+                                    a.nodeDisplayName,
+                                    node?.model.orEmpty(),
+                                )
+                                "${a.role.shortTag}: $shortName"
+                            }
+                            Text(
+                                text = rolesBrief,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AtlasColors.GreenDark,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
                 if ((!uiState.isInferenceWired && !uiState.isFastTalkerReady) || !uiState.isModelVerifiedReady) {
                     Surface(
                         color = Color(0xFFE5ECEF),
@@ -496,7 +685,11 @@ fun ChatScreen(
                             val isActiveThinkingBubble = uiState.isGenerating &&
                                 msg.role == ChatRole.ASSISTANT &&
                                 msg.id == lastMsgId
-                            MessageBubble(msg = msg, isGeneratingBubble = isActiveThinkingBubble)
+                            MessageBubble(
+                                msg = msg,
+                                isGeneratingBubble = isActiveThinkingBubble,
+                                maxBubbleWidth = if (isTablet) 620.dp else 316.dp,
+                            )
                         }
                     }
                 }
@@ -797,6 +990,7 @@ private fun ComposerBar(
 private fun MessageBubble(
     msg: ChatMessage,
     isGeneratingBubble: Boolean = false,
+    maxBubbleWidth: Dp = 316.dp,
 ) {
     val isUser = msg.role == ChatRole.USER
     Row(
@@ -812,7 +1006,7 @@ private fun MessageBubble(
                 bottomEnd = if (isUser) 4.dp else 18.dp,
             ),
             border = if (isUser) null else BorderStroke(1.dp, AtlasColors.LightGreyDivider),
-            modifier = Modifier.widthIn(max = 316.dp),
+            modifier = Modifier.widthIn(max = maxBubbleWidth),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -838,6 +1032,150 @@ private fun MessageBubble(
                         color = AtlasColors.BlueSteel,
                     )
                 }
+                if (!isUser && !msg.copilotNarration.isNullOrBlank()) {
+                    var copilotExpanded by remember(msg.id) { mutableStateOf(true) }
+                    val hasMainAnswer = msg.text.isNotBlank()
+                    Surface(
+                        color = Color(0xFFEEF6E4),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AtlasColors.LimePrimary.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = hasMainAnswer) { copilotExpanded = !copilotExpanded },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isGeneratingBubble && !hasMainAnswer) {
+                                        "0.8B Co-Pilot · watching live"
+                                    } else {
+                                        "0.8B Co-Pilot Notes"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AtlasColors.GreenDark,
+                                )
+                                if (hasMainAnswer) {
+                                    Text(
+                                        text = if (copilotExpanded) "Hide" else "Show",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtlasColors.BlueSteel,
+                                    )
+                                }
+                            }
+                            if (copilotExpanded || !hasMainAnswer) {
+                                Text(
+                                    text = ChatTextFormatter.formatRichText(msg.copilotNarration),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtlasColors.CharcoalDark,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!isUser && !msg.thinkingTrace.isNullOrBlank()) {
+                    var thinkingExpanded by remember(msg.id) { mutableStateOf(true) }
+                    val traceWordCount = remember(msg.thinkingTrace) {
+                        msg.thinkingTrace.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                    }
+                    Surface(
+                        color = Color(0xFFF4F6F8),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AtlasColors.LightGreyDivider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { thinkingExpanded = !thinkingExpanded },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isGeneratingBubble && msg.text.isBlank()) {
+                                        "Thinking · $traceWordCount words"
+                                    } else {
+                                        "Thought Process · $traceWordCount words"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AtlasColors.BlueSteel,
+                                )
+                                Text(
+                                    text = if (thinkingExpanded) "Hide" else "Show",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AtlasColors.BlueSteel,
+                                )
+                            }
+                            if (thinkingExpanded) {
+                                Text(
+                                    text = ChatTextFormatter.formatRichText(msg.thinkingTrace.trim()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtlasColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!isUser && !msg.fastPreview.isNullOrBlank()) {
+                    var previewExpanded by remember(msg.id) { mutableStateOf(true) }
+                    val hasMainAnswer = msg.text.isNotBlank()
+                    Surface(
+                        color = Color(0xFFF3F7EC),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AtlasColors.LimePrimary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = hasMainAnswer) { previewExpanded = !previewExpanded },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isGeneratingBubble && !hasMainAnswer) {
+                                        "Fast 0.8B Quick Take · while Inkling works"
+                                    } else {
+                                        "Fast 0.8B Quick Take"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AtlasColors.GreenDark,
+                                )
+                                if (hasMainAnswer) {
+                                    Text(
+                                        text = if (previewExpanded) "Hide" else "Show",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtlasColors.BlueSteel,
+                                    )
+                                }
+                            }
+                            if (previewExpanded || !hasMainAnswer) {
+                                Text(
+                                    text = ChatTextFormatter.formatRichText(msg.fastPreview),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AtlasColors.TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (!msg.attachmentUri.isNullOrBlank()) {
                     Text(
                         text = "[Photo attached]",
@@ -845,11 +1183,33 @@ private fun MessageBubble(
                         color = if (isUser) AtlasColors.LimePrimary else AtlasColors.BlueSteel,
                     )
                 }
-                Text(
-                    text = msg.text.ifEmpty { "..." },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (isUser) Color.White else AtlasColors.TextPrimary,
-                )
+                val bodyText = when {
+                    msg.text.isNotEmpty() -> msg.text
+                    !isUser && !msg.fastPreview.isNullOrBlank() && isGeneratingBubble ->
+                        "Escalating to Inkling-2-Mini for the full answer..."
+                    else -> "..."
+                }
+                if (isUser) {
+                    Text(
+                        text = bodyText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                    )
+                } else {
+                    Text(
+                        text = ChatTextFormatter.formatRichText(bodyText),
+                        style = if (msg.text.isEmpty() && !msg.fastPreview.isNullOrBlank()) {
+                            MaterialTheme.typography.bodySmall
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        color = if (msg.text.isEmpty() && !msg.fastPreview.isNullOrBlank()) {
+                            AtlasColors.TextSecondary
+                        } else {
+                            AtlasColors.TextPrimary
+                        },
+                    )
+                }
             }
         }
     }

@@ -19,6 +19,9 @@ data class ChatMessage(
     val text: String,
     val attachmentUri: String? = null,
     val thinkingSummary: String? = null,
+    val thinkingTrace: String? = null,
+    val copilotNarration: String? = null,
+    val fastPreview: String? = null,
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
@@ -134,6 +137,15 @@ class ConversationStore(private val storageFile: File) {
                 sb.append("\"thinkingSummary\":")
                 if (msg.thinkingSummary == null) sb.append("null") else JsonCodec.appendString(sb, msg.thinkingSummary)
                 sb.append(',')
+                sb.append("\"thinkingTrace\":")
+                if (msg.thinkingTrace == null) sb.append("null") else JsonCodec.appendString(sb, msg.thinkingTrace)
+                sb.append(',')
+                sb.append("\"copilotNarration\":")
+                if (msg.copilotNarration == null) sb.append("null") else JsonCodec.appendString(sb, msg.copilotNarration)
+                sb.append(',')
+                sb.append("\"fastPreview\":")
+                if (msg.fastPreview == null) sb.append("null") else JsonCodec.appendString(sb, msg.fastPreview)
+                sb.append(',')
                 sb.append("\"timestampMs\":").append(msg.timestampMs)
                 sb.append('}')
             }
@@ -163,6 +175,9 @@ class ConversationStore(private val storageFile: File) {
                     text = (m["text"] as? String).orEmpty(),
                     attachmentUri = m["attachmentUri"] as? String,
                     thinkingSummary = m["thinkingSummary"] as? String,
+                    thinkingTrace = m["thinkingTrace"] as? String,
+                    copilotNarration = m["copilotNarration"] as? String,
+                    fastPreview = m["fastPreview"] as? String,
                     timestampMs = (m["timestampMs"] as? Number)?.toLong() ?: 0L,
                 )
             }

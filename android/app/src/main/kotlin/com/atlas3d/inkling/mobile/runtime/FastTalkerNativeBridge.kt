@@ -59,6 +59,17 @@ object FastTalkerNativeBridge {
         )
     }
 
+    fun scoreOptionLogits(
+        handle: Long,
+        messagesJson: String,
+        optionLabelsJson: String,
+    ): String {
+        if (!loaded || handle == 0L) {
+            return """{"ok":false,"error":"fast talker session unavailable"}"""
+        }
+        return nativeScoreOptionLogits(handle, messagesJson, optionLabelsJson)
+    }
+
     fun getLastError(): String {
         if (!loaded) return "fast_talker_jni not loaded"
         return nativeGetLastError()
@@ -77,6 +88,11 @@ object FastTalkerNativeBridge {
         maxNewTokens: Int,
         temperature: Float,
         callback: TokenStreamCallback?,
+    ): String
+    private external fun nativeScoreOptionLogits(
+        handle: Long,
+        messagesJson: String,
+        optionLabelsJson: String,
     ): String
     private external fun nativeGetLastError(): String
 }

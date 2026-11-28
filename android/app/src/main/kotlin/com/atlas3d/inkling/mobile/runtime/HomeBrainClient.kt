@@ -30,13 +30,21 @@ data class HomeBrainStreamResult(
     val error: String = "",
 )
 
+data class HomeBrainPrewarmResult(
+    val ok: Boolean,
+    val rttMs: Double = 0.0,
+    val cachedTokens: Int = 0,
+    val error: String = "",
+)
+
 /**
  * Tier 3 `#872` Local LAN Home Brain client talking to a user-configured `ingine-serve` / OpenAI-compatible
  * endpoint on the local network (empty by default, zero Atlas cloud servers).
  *
- * Uses `reasoning_effort="off"` when Thinking is Off (per verified #872 `ingine-serve` behavior),
- * parses both `delta.content` and `delta.reasoning_content`, and timestamps true phone-side
- * first-token latency on the first non-empty content/reasoning delta.
+ * Uses `reasoning_effort="none"` when Thinking is Off (per verified #872 `ingine-serve` behavior),
+ * parses both `delta.content` and `delta.reasoning_content`, supports endpointing pre-warm
+ * (`POST /v1/atlas/prewarm`) and exact prefix-locked continuation (`continue_final_message=true`
+ * + `atlas_assistant_prefix`), and timestamps true phone-side first-token latency.
  */
 class HomeBrainClient(
     private val connectTimeoutMs: Int = 3_000,
@@ -127,6 +135,65 @@ class HomeBrainClient(
         }
     }.getOrDefault("")
 
+    /**
+     * Endpointing Pre-Warm (`T = -600 ms -> 0 ms`): pushes partial user utterance + session prefix
+     * to the local LAN Home Brain while the user is still typing/speaking so KV prefill overlaps
+     * human endpointing. Strictly local-LAN-only and fail-silent if server lacks `/v1/atlas/prewarm`.
+     */
+    fun prewarmSession(
+        rawBaseUrl: String,
+        sessionId: String,
+        messages: List<ChatWireMessage>,
+        partialUserText: String,
+        modelIdHint: String = "",
+    ): HomeBrainPrewarmResult {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isEmpty() || !isLocalLanUrl(base)) {
+            return HomeBrainPrewarmResult(ok = false, error = "Non-LAN or empty URL blocked")
+        }
+        val payload = buildString {
+            append("{\"session_id\":")
+            MiniJson.appendString(this, sessionId)
+            append(",\"model\":")
+            MiniJson.appendString(this, modelIdHint.ifBlank { "inkling-2-mini" })
+            append(",\"messages\":")
+            append(MiniJson.encodeChatMessagesJson(messages))
+            append(",\"partial_user_text\":")
+            MiniJson.appendString(this, partialUserText)
+            append('}')
+        }
+        val t0 = System.nanoTime()
+        return runCatching {
+            val conn = (URL("$base/v1/atlas/prewarm").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 800
+                readTimeout = 1_500
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                if (code !in 200..299) {
+                    return@runCatching HomeBrainPrewarmResult(ok = false, rttMs = rttMs, error = "HTTP $code")
+                }
+                val body = runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
+                val obj = runCatching { MiniJson.parseObject(body) }.getOrNull()
+                val cached = (obj?.get("cached_tokens") as? Number)?.toInt() ?: 0
+                HomeBrainPrewarmResult(ok = true, rttMs = rttMs, cachedTokens = cached)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { ex ->
+            HomeBrainPrewarmResult(
+                ok = false,
+                rttMs = (System.nanoTime() - t0) / 1_000_000.0,
+                error = ex.message ?: "Prewarm failed",
+            )
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun streamChat(
         rawBaseUrl: String,
@@ -134,7 +201,10 @@ class HomeBrainClient(
         thinkingMode: ThinkingMode,
         modelIdHint: String = "",
         maxTokens: Int = 768,
+        assistantPrefix: String = "",
+        sessionId: String = "",
         shouldCancel: () -> Boolean = { false },
+        onRegisterAbortHook: ((() -> Unit) -> Unit)? = null,
         onDelta: (reasoningDelta: String, contentDelta: String, liveTokPerSec: Double) -> Unit,
     ): HomeBrainStreamResult {
         val base = normalizeBaseUrl(rawBaseUrl)
@@ -152,17 +222,32 @@ class HomeBrainClient(
             ThinkingMode.MEDIUM -> "medium"
         }
         val enableThinking = (thinkingMode != ThinkingMode.OFF)
+        val hasPrefix = assistantPrefix.isNotBlank()
+        val wireMessages = if (hasPrefix) {
+            messages + ChatWireMessage(role = "assistant", content = assistantPrefix)
+        } else {
+            messages
+        }
 
         val payload = buildString {
             append("{\"model\":")
             MiniJson.appendString(this, modelId)
             append(",\"messages\":")
-            append(MiniJson.encodeChatMessagesJson(messages))
+            append(MiniJson.encodeChatMessagesJson(wireMessages))
             append(",\"stream\":true,\"stream_options\":{\"include_usage\":true}")
             append(",\"temperature\":0.0,\"max_tokens\":").append(maxTokens)
             append(",\"enable_thinking\":").append(enableThinking)
             append(",\"reasoning_effort\":")
             MiniJson.appendString(this, effort)
+            if (sessionId.isNotBlank()) {
+                append(",\"atlas_session_id\":")
+                MiniJson.appendString(this, sessionId)
+            }
+            if (hasPrefix) {
+                append(",\"continue_final_message\":true,\"add_generation_prompt\":false")
+                append(",\"atlas_assistant_prefix\":")
+                MiniJson.appendString(this, assistantPrefix)
+            }
             append('}')
         }
 
@@ -183,10 +268,18 @@ class HomeBrainClient(
             readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("Connection", "close")
         }
+        onRegisterAbortHook?.invoke { runCatching { conn.disconnect() } }
         try {
+            if (shouldCancel()) {
+                return HomeBrainStreamResult(ok = false, finishReason = "canceled", error = "canceled")
+            }
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+            if (shouldCancel()) {
+                return HomeBrainStreamResult(ok = false, finishReason = "canceled", error = "canceled")
+            }
             if (code !in 200..299) {
                 val errBody = runCatching {
                     (conn.errorStream ?: conn.inputStream).bufferedReader(Charsets.UTF_8).readText().take(240)
@@ -201,6 +294,10 @@ class HomeBrainClient(
                         break
                     }
                     val line = reader.readLine() ?: break
+                    if (shouldCancel()) {
+                        finishReason = "canceled"
+                        break
+                    }
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data.isEmpty() || data == "[DONE]") continue
@@ -253,6 +350,9 @@ class HomeBrainClient(
                 finishReason = finishReason,
             )
         } catch (ex: Exception) {
+            if (shouldCancel()) {
+                return HomeBrainStreamResult(ok = false, finishReason = "canceled", error = "canceled")
+            }
             return HomeBrainStreamResult(
                 ok = false,
                 error = ex.message ?: "Home Brain LAN request failed",

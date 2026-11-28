@@ -284,11 +284,12 @@ jlong create_session_impl(
     __android_log_print(
         ANDROID_LOG_INFO,
         "InklingNative",
-        "session_loaded backend=%s device=%s load_ms=%.1f expert_cache_mb=%zu fast_receipt=%d pkg_sha256=%.12s",
+        "session_loaded backend=%s device=%s load_ms=%.1f expert_cache_mb=%zu dense_q4=%d fast_receipt=%d pkg_sha256=%.12s",
         engine->backend_name().c_str(),
         engine->device_name().c_str(),
         load_ms,
-        cfg.expert_cache_mb,
+        engine->config().expert_cache_mb,
+        engine->producer_identity(state).dense_fp8 ? 0 : 1,
         verified_pkg_sha256_hex.size() == 64u ? 1 : 0,
         engine->package_sha256_hex().c_str());
 

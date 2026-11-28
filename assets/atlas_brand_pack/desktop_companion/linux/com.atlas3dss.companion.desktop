@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Atlas Companion Host
+GenericName=Home array host
+Comment=Pair your phone with your home array and forge verified ledgers
+Exec=atlas-companion-host %U
+Icon=com.atlas3dss.companion
+Terminal=false
+Categories=Utility;Network;
+StartupWMClass=com.atlas3dss.companion
+Keywords=atlas;inkling;ledger;forge;

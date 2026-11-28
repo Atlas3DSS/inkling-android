@@ -101,8 +101,24 @@ class LocalCheckpointDetector(
         )
     }
 
-    private fun looksLikeCheckpointCandidate(dir: File): Boolean =
-        REQUIRED_FILES.any { File(dir, it).exists() }
+    private fun isAuxiliaryMediaWorkerDir(dir: File): Boolean {
+        val name = dir.name.lowercase()
+        if (name.startsWith("kokoro") || name.startsWith("sdxs") || name.startsWith("fast_talker") ||
+            name.startsWith("tts") || name.startsWith("whisper") || name.startsWith("music")
+        ) {
+            return true
+        }
+        val files = dir.listFiles() ?: return false
+        val hasAuxModel = files.any { it.isFile && (it.name.endsWith(".onnx") || it.name.endsWith(".gguf")) }
+        val hasExl3Markers = File(dir, "hf_quant_config.json").exists() ||
+            File(dir, "model.safetensors.index.json").exists()
+        return hasAuxModel && !hasExl3Markers
+    }
+
+    private fun looksLikeCheckpointCandidate(dir: File): Boolean {
+        if (isAuxiliaryMediaWorkerDir(dir)) return false
+        return REQUIRED_FILES.any { File(dir, it).exists() }
+    }
 
     private fun computeMetadataFingerprintSha256(dir: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

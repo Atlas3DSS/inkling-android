@@ -87,3 +87,66 @@ if(EXISTS "${LLAMA_FASTTALKER_BUILD_DIR}/src/libllama.a")
     "-Wl,--exclude-libs,ALL"
   )
 endif()
+
+# Local neural image worker (`libsd_worker_jni.so`): links prebuilt ARM64 stable-diffusion.cpp
+# static archives in complete symbol isolation from `libinkling_app_jni.so` and `libfast_talker_jni.so`.
+set(SD_CPP_SRC_DIR
+    "${CMAKE_CURRENT_LIST_DIR}/../../../../../../stable-diffusion.cpp"
+    CACHE PATH "Path to stable-diffusion.cpp source")
+set(SD_CPP_BUILD_DIR
+    "${SD_CPP_SRC_DIR}/build-android-arm64"
+    CACHE PATH "Path to ARM64 stable-diffusion.cpp static build")
+
+if(EXISTS "${SD_CPP_BUILD_DIR}/libstable-diffusion.a")
+  file(GLOB_RECURSE SD_CPP_STATIC_LIBS
+    "${SD_CPP_BUILD_DIR}/libstable-diffusion.a"
+    "${SD_CPP_BUILD_DIR}/ggml/src/*.a"
+    "${SD_CPP_BUILD_DIR}/thirdparty/*.a"
+  )
+  add_library(sd_worker_jni SHARED
+    sd_worker_jni.cpp
+  )
+  target_include_directories(sd_worker_jni SYSTEM PRIVATE
+    "${SD_CPP_SRC_DIR}/include"
+  )
+  target_link_libraries(sd_worker_jni PRIVATE
+    -Wl,--start-group
+    ${SD_CPP_STATIC_LIBS}
+    -Wl,--end-group
+    android
+    log
+    m
+  )
+  target_compile_options(sd_worker_jni PRIVATE
+    -O3 -fvisibility=hidden -Wall -Wextra
+  )
+  target_link_options(sd_worker_jni PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--gc-sections"
+    "-Wl,--exclude-libs,ALL"
+  )
+endif()
+
+# Native ARMv8.2-A NEON FP16 Plato's Key v2 mmap projector (`libplatos_key_jni.so`):
+# symbol-isolated zero-dependency projector for #914 <-> #943 Z-Image-Turbo Voltron conditioning.
+add_library(platos_key_jni SHARED
+  platos_key_jni.cpp
+)
+target_link_libraries(platos_key_jni PRIVATE
+  android
+  log
+)
+if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  target_compile_options(platos_key_jni PRIVATE
+    -O3 -march=armv8.2-a+fp16 -fvisibility=hidden -Wall -Wextra
+  )
+else()
+  target_compile_options(platos_key_jni PRIVATE
+    -O3 -fvisibility=hidden -Wall -Wextra
+  )
+endif()
+target_link_options(platos_key_jni PRIVATE
+  "-Wl,-z,max-page-size=16384"
+  "-Wl,--gc-sections"
+  "-Wl,--exclude-libs,ALL"
+)

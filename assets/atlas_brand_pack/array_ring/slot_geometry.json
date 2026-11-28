@@ -1,0 +1,158 @@
+{
+ "unit": "logo diameter D; origin at the logo centre; x right, y down; angles clockwise from +x",
+ "orbit_radius": 0.8,
+ "avatar_diameter": 0.26,
+ "frame_thickness": 0.018,
+ "link_thickness": 0.0287,
+ "link_from_radius": 0.5,
+ "link_to_radius": 0.67,
+ "canvas_side": 2,
+ "seat_layer_canvas_side": 0.39,
+ "max_seats": 6,
+ "host_ring_radius": 0.1612,
+ "host_ring_thickness": 0.012,
+ "host_tab_height": 0.085,
+ "host_tab_centre": "0.03 D below the bottom edge of the host seat; 0.03 D below the bottom edge of the logo ring when this device is the host",
+ "rotation_period_ms": 6000,
+ "pulse_period_ms": 2000,
+ "slots": {
+  "1": [
+   {
+    "index": 0,
+    "angle_deg": 270.0,
+    "x": 0.0,
+    "y": -0.8
+   }
+  ],
+  "2": [
+   {
+    "index": 0,
+    "angle_deg": 180.0,
+    "x": -0.8,
+    "y": 0.0
+   },
+   {
+    "index": 1,
+    "angle_deg": 0.0,
+    "x": 0.8,
+    "y": -0.0
+   }
+  ],
+  "3": [
+   {
+    "index": 0,
+    "angle_deg": 270.0,
+    "x": 0.0,
+    "y": -0.8
+   },
+   {
+    "index": 1,
+    "angle_deg": 30.0,
+    "x": 0.6928,
+    "y": 0.4
+   },
+   {
+    "index": 2,
+    "angle_deg": 150.0,
+    "x": -0.6928,
+    "y": 0.4
+   }
+  ],
+  "4": [
+   {
+    "index": 0,
+    "angle_deg": 225.0,
+    "x": -0.5657,
+    "y": -0.5657
+   },
+   {
+    "index": 1,
+    "angle_deg": 315.0,
+    "x": 0.5657,
+    "y": -0.5657
+   },
+   {
+    "index": 2,
+    "angle_deg": 45.0,
+    "x": 0.5657,
+    "y": 0.5657
+   },
+   {
+    "index": 3,
+    "angle_deg": 135.0,
+    "x": -0.5657,
+    "y": 0.5657
+   }
+  ],
+  "5": [
+   {
+    "index": 0,
+    "angle_deg": 270.0,
+    "x": 0.0,
+    "y": -0.8
+   },
+   {
+    "index": 1,
+    "angle_deg": 342.0,
+    "x": 0.7608,
+    "y": -0.2472
+   },
+   {
+    "index": 2,
+    "angle_deg": 54.0,
+    "x": 0.4702,
+    "y": 0.6472
+   },
+   {
+    "index": 3,
+    "angle_deg": 126.0,
+    "x": -0.4702,
+    "y": 0.6472
+   },
+   {
+    "index": 4,
+    "angle_deg": 198.0,
+    "x": -0.7608,
+    "y": -0.2472
+   }
+  ],
+  "6": [
+   {
+    "index": 0,
+    "angle_deg": 270.0,
+    "x": 0.0,
+    "y": -0.8
+   },
+   {
+    "index": 1,
+    "angle_deg": 330.0,
+    "x": 0.6928,
+    "y": -0.4
+   },
+   {
+    "index": 2,
+    "angle_deg": 30.0,
+    "x": 0.6928,
+    "y": 0.4
+   },
+   {
+    "index": 3,
+    "angle_deg": 90.0,
+    "x": 0.0,
+    "y": 0.8
+   },
+   {
+    "index": 4,
+    "angle_deg": 150.0,
+    "x": -0.6928,
+    "y": 0.4
+   },
+   {
+    "index": 5,
+    "angle_deg": 210.0,
+    "x": -0.6928,
+    "y": -0.4
+   }
+  ]
+ }
+}
