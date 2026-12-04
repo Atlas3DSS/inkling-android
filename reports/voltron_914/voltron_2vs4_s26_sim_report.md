@@ -1,4 +1,4 @@
-# Voltron #914: 2x vs 4x Galaxy S26 Offline Multimedia Studio Simulation & VPKE v1 LAN Benchmark
+# Voltron: 2x vs 4x Galaxy S26 Offline Multimedia Studio Simulation & VPKE v1 LAN Benchmark
 
 ## 1. Bottom Line (Direct Answer to 2x vs 4x S26 Tipping Point)
 
@@ -13,9 +13,9 @@
 | Galaxy S26 RAM (`MemTotal` / idle `MemAvailable` / safe Vulkan cap) | `11,085` / `5,801.6` / `4,800 MiB` | `MEASURED_S26` | `z_image_turbo_mobile_feasibility.json` |
 | Galaxy S26 `Z-Image-Turbo` 30-block x 8-step `coopmat` GEMM subtotal | `49.21 s` (`1.04-2.68 TFLOPS`) | `MEASURED_S26` | `z_image_turbo_mobile_feasibility.json` |
 | Galaxy S26 `Inkling-2-Mini` EXL3 decode / load / cache | `9.77-10.71 tok/s` / `5,343 ms` / `3,840 MiB` | `MEASURED_S26` | `s26_iter7_1_matched_q4.log` |
-| Tab S8+ NEON FP16 Plato's Key (`45.1 MiB`, 4t) 16-tok / 64-tok | `20.33` min (`29.60` med) / `82.00` min (`87.25` med) ms | `MEASURED_TAB_S8P` | `z_image_turbo_arm64_neon_tabs8p_report.json` (`att-dc05a1c2`) |
+| Tab S8+ NEON FP16 Plato's Key (`45.1 MiB`, 4t) 16-tok / 64-tok | `20.33` min (`29.60` med) / `82.00` min (`87.25` med) ms | `MEASURED_TAB_S8P` | `z_image_turbo_arm64_neon_tabs8p_report.json` |
 | Simulated S26 NEON FP16 Plato's Key (1.7x nominal, [1.5x-2.0x]) | `17.41 ms` (16t) / `51.32 ms` (64t) | `SIMULATED_S26_SCALED` | Scaled transparently from live Tab S8+ baseline |
-| Live Wi-Fi `VPKE v1` (`328,223 B`) HTTP POST to Tab S8+ (`192.168.86.146`) | `76.92` min / `115.99` med ms (`3.82 MB/s`) | `MEASURED_WIFI_LAN` | Live 5-round probe (`sha256=959c90a1e7ef...`) |
+| Live Wi-Fi `VPKE v1` (`328,223 B`) HTTP POST to Tab S8+ (`192.0.2.146`) | `76.92` min / `115.99` med ms (`3.82 MB/s`) | `MEASURED_WIFI_LAN` | Live 5-round probe (`sha256=959c90a1e7ef...`) |
 
 ## 3. Cluster Comparison: Flagship Z-Image-Turbo Full Studio (3-Turn Simulation)
 
@@ -35,5 +35,5 @@
 ## 5. Live VPKE v1 Wire Verification (Real 328,223 B Frozen Z-Image-Turbo Packet)
 
 - **Packet**: `328,223 B` (`<= 2 MiB` hard cap), `sha256=959c90a1e7efe09d0a2e777e8f5645720ddfafa178a759c267327c4cc1cd10ee`, projected from 64 real Inkling-2-Mini `fit_valdev` tokens (`d_2027=0.0` verified) through frozen `inkling_to_z_image_turbo_platos_key.safetensors` (`sha256=ea18a75d8f03992c...`).
-- **Live Wi-Fi LAN transfer (Devbox -> Galaxy Tab S8+)**: `5/5` rounds SHA-256 verified, median RTT **`115.99 ms`** (`min=76.92 ms`, `max=295.41 ms`) — `<0.3%` of generation time.
+- **Live Wi-Fi LAN transfer (LAN host -> Galaxy Tab S8+)**: `5/5` rounds SHA-256 verified, median RTT **`115.99 ms`** (`min=76.92 ms`, `max=295.41 ms`) — `<0.3%` of generation time.
 - **Simulated 2x vs 4x S26 HTTP cluster fan-out**: `isSimulatedPeer=true` enforced on all simulated peers; 1-byte payload tamper rejected fail-closed with **HTTP 400**; 2x serialized wire fan-out **`11.67 ms`** (`3 x 328,223 B`), 4x parallel 4-lane wire fan-out **`18.46 ms`** (`4 x 328,223 B`).

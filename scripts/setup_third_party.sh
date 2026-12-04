@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-UPSTREAM_SRC="${1:-/home/orwel/dev_genius/engines/llama.cpp-inkling2-mini}"
+UPSTREAM_SRC="${1:-${LLAMA_CPP_UPSTREAM_SRC:-https://github.com/ggml-org/llama.cpp.git}}"
 TARGET_DIR="$REPO_ROOT/third_party/llama.cpp"
 PATCH_FILE="$REPO_ROOT/patches/llama_cpp_track1_g1.patch"
 PINNED_COMMIT="d7cb78c"

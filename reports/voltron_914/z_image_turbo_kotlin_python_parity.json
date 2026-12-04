@@ -1,8 +1,8 @@
 {
   "schema_version": "voltron-914-943-kotlin-python-parity/v1",
-  "frozen_key_path": "/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
+  "frozen_key_path": "platos_keys/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
   "frozen_key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
-  "frozen_donor_bin": "/mnt/storage/omni_gate2_runs/h3_platos_key_phase0_24p_a8146fa7/donor_inkling_taps_bf16.bin",
+  "frozen_donor_bin": "platos_keys/donor_inkling_taps_bf16.bin",
   "donor_seq_len": 64,
   "donor_max_abs_d2027": 0.0,
   "python_packet_bytes": 328223,
