@@ -128,7 +128,7 @@ if(EXISTS "${SD_CPP_BUILD_DIR}/libstable-diffusion.a")
 endif()
 
 # Native ARMv8.2-A NEON FP16 Plato's Key v2 mmap projector (`libplatos_key_jni.so`):
-# symbol-isolated zero-dependency projector for #914 <-> #943 Z-Image-Turbo Voltron conditioning.
+# symbol-isolated zero-dependency projector for Z-Image-Turbo Voltron conditioning.
 add_library(platos_key_jni SHARED
   platos_key_jni.cpp
 )

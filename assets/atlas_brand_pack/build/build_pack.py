@@ -11,7 +11,7 @@ from PIL import Image, ImageFilter, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *
 
-BRAND = os.environ.get("ATLAS_BRAND_DIR", "/home/orwel/dev_genius/brand/atlas")
+BRAND = os.environ.get("ATLAS_BRAND_DIR", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 out = lambda *p: os.path.join(PACK, *p)
 RFONT = "'Liberation Sans',Arial,Helvetica,sans-serif"   # metric-compatible system sans used for PNG renders
 

@@ -801,5 +801,5 @@
       "total_sequence_length_including_final_emitted": 15364
     }
   },
-  "accounting_correction_note": "Corrected derived KV length accounting per astartes-maxima review att-9ec5f679: the final emitted token is sampled without being fed back into llama_process(DECODE), so decode_tokens_fed = max(0, emitted_tokens - 1) and committed KV lengths are 267/135/135 on Galaxy (cal=131) and 3843/7683/15363 on Desktop, distinct from emitted sequence totals (268/136/136, 132, 3844/7684/15364) and executed graph n_kv spans (512/256/256, 256, 4096/7936/15616). The frozen 2d892ef raw run JSON files are preserved untouched on disk."
+  "accounting_correction_note": "Corrected derived KV length accounting per independent review: the final emitted token is sampled without being fed back into llama_process(DECODE), so decode_tokens_fed = max(0, emitted_tokens - 1) and committed KV lengths are 267/135/135 on Galaxy (cal=131) and 3843/7683/15363 on Desktop, distinct from emitted sequence totals (268/136/136, 132, 3844/7684/15364) and executed graph n_kv spans (512/256/256, 256, 4096/7936/15616). The frozen 2d892ef raw run JSON files are preserved untouched on disk."
 }

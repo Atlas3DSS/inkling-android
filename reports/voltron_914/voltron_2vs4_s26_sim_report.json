@@ -1,9 +1,9 @@
 {
   "schema_version": "voltron-914-2vs4-s26-sim/v1",
-  "owner_direction": "for full voltron to work for this you can simulate 2 s26s -- we want to try on just the 2 but i think we will beed 4",
+  "simulation_objective": "Compare 2x vs 3x vs 4x Galaxy S26 offline studio configurations to quantify memory and concurrency boundaries",
   "s24_ultra_untouched": true,
   "vpke_packet": {
-    "key_path": "/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
+    "key_path": "platos_keys/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
     "key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
     "donor_seq_len": 64,
     "donor_max_abs_d2027": 0.0,
@@ -15,7 +15,7 @@
     "s26_hardware_envelope": {
       "device": "Galaxy S26 (SM-S947U, Adreno 840)",
       "provenance": "MEASURED_S26",
-      "source_file": "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_mobile_feasibility.json",
+      "source_file": "reports/voltron_914/z_image_turbo_mobile_feasibility.json",
       "mem_total_MiB": 11085.0,
       "mem_avail_idle_MiB": 5801.6,
       "safe_resident_budget_MiB": 4800,
@@ -27,7 +27,7 @@
     "plato_key_projection_baseline": {
       "measured_device": "Galaxy Tab S8+ (SM-X800, Snapdragon 8 Gen 1 SM8450)",
       "provenance": "MEASURED_TAB_S8P",
-      "source_file": "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_arm64_neon_tabs8p_report.json",
+      "source_file": "reports/voltron_914/z_image_turbo_arm64_neon_tabs8p_report.json",
       "key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
       "key_bytes": 47252298,
       "open_sha_mmap_ms": 294.82,
@@ -73,7 +73,7 @@
   },
   "live_wifi_vpke_benchmark": {
     "provenance": "MEASURED_WIFI_LAN",
-    "target_url": "http://192.168.86.146:41177",
+    "target_url": "http://192.0.2.146:41177",
     "target_device": "Galaxy Tab S8+ (SM-X800, real Wi-Fi peer, isSimulatedPeer=false)",
     "rounds": 5,
     "vpke_packet_bytes": 328223,

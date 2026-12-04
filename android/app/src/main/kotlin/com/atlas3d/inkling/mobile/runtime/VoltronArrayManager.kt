@@ -287,7 +287,7 @@ data class VoltronArrayPlan(
 }
 
 /**
- * Pure-Kotlin peer-symmetric Voltron sharding planner (#914 + #872):
+ * Pure-Kotlin peer-symmetric Voltron sharding planner:
  * dynamically places Brain, Fast+Voice, Avatar/TV Cast, and Home GPU Burst across
  * nearby devices according to live SoC/GPU/RAM/battery/thermal telemetry.
  * Zero layer-by-layer Wi-Fi tensor parallelism: shards strictly along clean module boundaries.
@@ -456,7 +456,7 @@ object VoltronRolePlanner {
             usedStudioIds.add(brainNode.nodeId)
         }
 
-        // 3. Dynamic N-phone Local Multimedia Studio roles (#914):
+        // 3. Dynamic N-phone Local Multimedia Studio roles:
         //    2+ mobile nodes -> unlock Local Artist (Image/Visual Studio) on strongest remaining high-RAM Vulkan node
         if (mobileNodes.size >= 2) {
             val artistNode = mobileNodes.maxWith(
@@ -709,7 +709,7 @@ data class VoltronMediaResult(
 }
 
 /**
- * Deterministic local media & Plato-Key conditioning worker for #914 Voltron LAN handoff.
+ * Deterministic local media & Plato-Key conditioning worker for Voltron LAN handoff.
  * Enforces the <=2 MiB Plato-Key conditioning budget, verifies SHA-256 over the received tensor bytes,
  * and synthesizes real spec-compliant PNG / 16-bit PCM WAV / Director Scene artifacts locally
  * (honestly labeled as procedural/synth v1 until quantized DiT / YuE2-3B / TTS weights are loaded).
@@ -985,7 +985,7 @@ object VoltronWireProtocol {
 }
 
 /**
- * Local-LAN peer discovery & capability service for the Voltron Quantum-Linked Array (#914 / #872).
+ * Local-LAN peer discovery & capability service for the Voltron Quantum-Linked Array.
  * Uses Android NsdManager (`_atlas-voltron._tcp.`) + a lightweight local HTTP JSON capability
  * and streaming peer-chat server (`/v1/voltron/capability`, `/v1/voltron/chat`).
  * Strictly opt-in local Wi-Fi only; zero cloud servers.
@@ -1482,7 +1482,7 @@ class VoltronMeshService(private val appContext: Context) {
         }
         val condSha = VoltronLocalMediaWorker.sha256Hex(condBytes)
 
-        // Fail-closed VPKE v1 verification (#914 <-> #943): whenever conditioning carries VPKE magic,
+        // Fail-closed VPKE v1 verification: whenever conditioning carries VPKE magic,
         // strictly verify header schema, payload SHA-256, [seq_len, dim] size, and FP16 finiteness.
         if (VoltronPlatoKeyPacket.hasVpkeMagic(condBytes)) {
             val vpkeErr = runCatching {

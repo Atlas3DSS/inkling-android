@@ -832,7 +832,7 @@ Track1RunResult run_track1_inference(const Track1RunConfig& cfg) {
   if (cfg.backend == Track1Backend::Vulkan && !cfg.allow_host_vulkan) {
     res.status = INKLING_ERR_INVALID_ARG;
     res.error_message =
-        "Host Linux Vulkan blocked by default to protect Devbox GPUs; pass --allow-host-vulkan to override";
+        "Host Linux Vulkan blocked by default to protect host desktop GPUs; pass --allow-host-vulkan to override";
     return res;
   }
 #endif

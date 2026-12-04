@@ -1,8 +1,8 @@
 {
   "schema_version": "voltron-914-943-arm64-neon-tabs8p/v1",
-  "device_serial": "R52TC07TV2V",
+  "device_serial": "<DEVICE_SERIAL_B>",
   "device_info": "MODEL=SM-X800 SOC=SM8450 ABI=arm64-v8a",
-  "frozen_key_path": "/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
+  "frozen_key_path": "platos_keys/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors",
   "frozen_key_sha256": "ea18a75d8f03992c3e39fbc3480d69470039fe29c4fa0e525f8500332789bc82",
   "best_seq16": {
     "target_id": "z_image_turbo",

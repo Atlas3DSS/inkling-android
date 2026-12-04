@@ -1,19 +1,19 @@
 # Atlas Inkling — Live 3-Device Samsung Voltron Array Verification & Benchmark Report
 
 **Date:** 2026-11-26 (PST)  
-**Repo:** `/home/orwel/dev_genius/engines/inkling-android`  
+**Repo:** `Atlas3DSS/inkling-android`
 **Verified APK:** `app-oss-debug.apk` (`sha256=4770a83e1521c0d020b632ab3aa0d863a859a26b9ac5b5a1300ad64ea482af40`)  
 **Unit Tests:** `24/24` PASS (`:app:testOssDebugUnitTest`, `BUILD SUCCESSFUL in 4s`, zero Kotlin warnings)
 
 ## 1. Live 3-Device Samsung Voltron Array Topology
 
-All three physical Samsung devices discovered each other automatically on local Wi-Fi LAN (`192.168.86.0/24`) in **< 2 seconds** via UDP broadcast beacon (port `41914`) + NSD (`_atlas-voltron._tcp.`) + `MulticastLock` + `WifiLock` + Pocket-Mode Foreground Service (`InklingInferenceService`), with **zero cloud servers** and strict RFC1918 LAN guards:
+All three physical Samsung devices discovered each other automatically on local Wi-Fi LAN (`192.0.2.0/24`) in **< 2 seconds** via UDP broadcast beacon (port `41914`) + NSD (`_atlas-voltron._tcp.`) + `MulticastLock` + `WifiLock` + Pocket-Mode Foreground Service (`InklingInferenceService`), with **zero cloud servers** and strict RFC1918 LAN guards:
 
 | Device | Serial / ADB | Model / SoC / GPU | RAM / OS | Staged Local Tiers | Auto-Assigned Voltron Role |
 |---|---|---|---|---|---|
-| **Galaxy S26** | `R5GLA0QJ0BJ` (USB) | `SM-S947U` / `SM8850` / **`Adreno (TM) 840`** | 12 GB (`11085 MB`) / Android 17 (SDK 37) | `Qwen3.5-0.8B` + **`Inkling-2-Mini EXL3-9g`** | **`[Brain]` Primary Brain + Host** (running in locked pocket mode!) |
-| **Galaxy S24 Ultra** | `192.168.86.162:43937` (Wi-Fi) | `SM-S928U1` / `SM8650` / **`Adreno (TM) 750`** | 12 GB (`11084 MB`) / Android 16 | `Qwen3.5-0.8B` + **`Inkling-2-Mini EXL3-9g`** | **`[Voice]` Fast+Voice + Hot-Standby Failover Brain** |
-| **Galaxy Tab S8+** | `R52TC07TV2V` (USB) | `SM-X800` / `SM8450` / `Adreno 730` | 8 GB (`7292 MB`) / Android 16 (SDK 36) | `Qwen3.5-0.8B` only (no 9.6 GB EXL3 on 8 GB tablet) | **`[TV]` Avatar / Smart View Cast + 12.4" Tablet Console** |
+| **Galaxy S26** | `<DEVICE_SERIAL_A>` (USB) | `SM-S947U` / `SM8850` / **`Adreno (TM) 840`** | 12 GB (`11085 MB`) / Android 17 (SDK 37) | `Qwen3.5-0.8B` + **`Inkling-2-Mini EXL3-9g`** | **`[Brain]` Primary Brain + Host** (running in locked pocket mode) |
+| **Galaxy S24 Ultra** | `192.0.2.162:43937` (Wi-Fi) | `SM-S928U1` / `SM8650` / **`Adreno (TM) 750`** | 12 GB (`11084 MB`) / Android 16 | `Qwen3.5-0.8B` + **`Inkling-2-Mini EXL3-9g`** | **`[Voice]` Fast+Voice + Hot-Standby Failover Brain** |
+| **Galaxy Tab S8+** | `<DEVICE_SERIAL_B>` (USB) | `SM-X800` / `SM8450` / `Adreno 730` | 8 GB (`7292 MB`) / Android 16 (SDK 36) | `Qwen3.5-0.8B` only (no 9.6 GB EXL3 on 8 GB tablet) | **`[TV]` Avatar / Smart View Cast + 12.4" Tablet Console** |
 
 ## 2. Live End-to-End Cross-Device Voltron Proof (`Tab S8+` 8 GB → Locked `Galaxy S26` `Adreno 840`)
 
@@ -25,7 +25,7 @@ Measured live execution chain:
    - `InklingArray: auto_escalate tier1->tier2 reason="mathematical / formal reasoning"`
    - `FastTalkerNative: fast_gen_done prompt=96 gen=72 prefill_ms=501.1 decode_ms=2704.6 decode_tok_s=26.62`
    - Rendered immediately inside the collapsible lime **`Fast 0.8B Quick Take`** card while keeping the Atlas spinner continuously rotating.
-2. **Tier 2 Cross-Device Voltron Handoff over Wi-Fi LAN (`192.168.86.146` → `192.168.86.170`):**
+2. **Tier 2 Cross-Device Voltron Handoff over Wi-Fi LAN (`192.0.2.146` → `192.0.2.170`):**
    - Locked **Galaxy S26 (`Adreno 840`, Android 17)** remained unfrozen via Pocket-Mode Foreground Service (`InklingInferenceService`) and received:
      `VoltronArray: voltron_peer_chat_start from="Galaxy Tab S8+" mode=OFF msgs=1`
    - Streamed a complete **344-token** Euclid's proof over LAN HTTP SSE (`/v1/voltron/chat`):
@@ -58,7 +58,7 @@ Measured live execution chain:
 ## 4. Real-Device Bugs Found & Fixed During Live 3-Device Testing
 
 1. **Android 17 Cached-App Freezer vs Locked Pocket-Mode Brain (`Galaxy S26`):** Without a foreground service, Android 17 froze the app ~10s after screen lock, causing LAN TCP requests to time out. Fixed by running `InklingInferenceService` + `WifiLock` while Voltron Mesh is active (`VoltronMeshService.startMesh()` / `stopMesh()` and keeping FGS alive after local turns finish in `MainViewModel.kt`).
-2. **Android `NetworkSecurityPolicy` Blocked Local-LAN Peer HTTP (`192.168.86.x`):** Real device-to-device escalation (`Tab S8+` → `S26` → failover `S24U`) hit `Cleartext HTTP traffic to 192.168.86.x not permitted`. Fixed via `res/xml/network_security_config.xml` while retaining strict app-level private-LAN-only guards (`VoltronWireProtocol.isLocalLanIpOrLoopback`, `HomeBrainClient.isLocalLanUrl`).
+2. **Android `NetworkSecurityPolicy` Blocked Local-LAN Peer HTTP (`192.0.2.x`):** Real device-to-device escalation (`Tab S8+` → `S26` → failover `S24U`) hit `Cleartext HTTP traffic to 192.0.2.x not permitted`. Fixed via `res/xml/network_security_config.xml` while retaining strict app-level private-LAN-only guards (`VoltronWireProtocol.isLocalLanIpOrLoopback`, `HomeBrainClient.isLocalLanUrl`).
 3. **Config Overwrite Bug:** `MainViewModel.saveAndTestHomeBrainUrl()` previously reset `voltronMeshEnabled = false` when saving Home Brain settings; fixed to preserve `voltronMeshEnabled`.
 4. **Banner Truncation & Raw LaTeX Proof Readability:** Replaced clipped model-code strings (`SM-S928U1`, `SM-X800`) with friendly Samsung names (`Voltron · 3` `Brain: S26 · Voice: S24U · TV: Tab S8+`), added per-node live telemetry roster in the Voltron drawer card, added SoC generation ranking (`SM8850 > SM8650 > SM8450`) + automatic peer-brain failover, and added zero-dependency `ChatTextFormatter` rendering LaTeX math (`p₁, p₂, …, pₙ`, `N = (p₁ · p₂ · p₃ ⋯ pₙ) + 1`, `√2`, `∎`) and Markdown (`**bold**`, `*italic*`, `` `code` ``) cleanly in Compose.
 

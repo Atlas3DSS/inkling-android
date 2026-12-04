@@ -5,8 +5,8 @@ Zero-Filler Hybrid Architecture (180ms Race Window + Endpointing Pre-Warm +
 Substantive Clause-1 Prefix-Locked Continuation).
 
 Usage:
-  python3 scripts/hybrid_home_brain_harness.py --host 192.168.86.28 --port 18080 --mode deep --delay-ms 1500
-  python3 scripts/hybrid_home_brain_harness.py --host 192.168.86.28 --port 18080 --mode fast --delay-ms 45
+  python3 scripts/hybrid_home_brain_harness.py --host 192.0.2.28 --port 18080 --mode deep --delay-ms 1500
+  python3 scripts/hybrid_home_brain_harness.py --host 192.0.2.28 --port 18080 --mode fast --delay-ms 45
 """
 import argparse
 import hashlib
@@ -255,7 +255,7 @@ class HybridHarnessHandler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="192.168.86.28")
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--mode", choices=["fast", "deep"], default="deep")
     ap.add_argument("--delay-ms", type=int, default=1500)

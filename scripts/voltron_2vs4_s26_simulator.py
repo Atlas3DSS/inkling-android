@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Deterministic 2x vs 3x vs 4x Galaxy S26 Voltron (#914) Offline Multimedia Studio Simulator
+Deterministic 2x vs 3x vs 4x Galaxy S26 Voltron Offline Multimedia Studio Simulator
 + Live Real VPKE v1 (328,223 B) LAN Transfer & Fail-Closed Verification Benchmark.
 
 Grounds every parameter in verified hardware measurements (explicitly tagged with provenance):
   - MEASURED_S26:       Galaxy S26 (SM-S947U, Adreno 840) RAM, Inkling-2-Mini EXL3, and
                         VK_KHR_cooperative_matrix Z-Image-Turbo GEMM subtotals.
   - MEASURED_TAB_S8P:   Galaxy Tab S8+ (SM-X800, SM8450) ARMv8.2-A NEON FP16 Plato's Key
-                        projector timings (att-dc05a1c2) and Kokoro-82M INT8 ONNX timings.
+                        projector timings and Kokoro-82M INT8 ONNX timings.
   - MEASURED_S24U:      Historical read-only log timings for SDXS-512 Q8_0 GGUF & Fast 0.8B
                         (zero live ADB traffic to S24 Ultra).
   - MEASURED_WIFI_LAN:  Live HTTP POST /v1/voltron/media transfer of the actual 328,223 B
@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import http.server
 import json
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -40,30 +41,31 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-LOADERS_DIR = Path("/mnt/storage/omni_platos_keys_images/loaders")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLATOS_KEYS_ROOT = Path(os.environ.get("ATLAS_PLATOS_KEYS_DIR", str(REPO_ROOT / "platos_keys")))
+LOADERS_DIR = PLATOS_KEYS_ROOT / "loaders"
 if str(LOADERS_DIR) not in sys.path:
     sys.path.insert(0, str(LOADERS_DIR))
 
-from diffusers_loader import PlatosKeyConditioning
-from platos_key_schema import (
-    FROZEN_DONOR_ARTIFACTS,
-    VOLTRON_PACKET_MAX_BYTES,
-    bf16_u16_to_f32,
-    unpack_and_verify_voltron_cond_packet,
-)
+try:
+    from diffusers_loader import PlatosKeyConditioning
+    from platos_key_schema import (
+        FROZEN_DONOR_ARTIFACTS,
+        VOLTRON_PACKET_MAX_BYTES,
+        bf16_u16_to_f32,
+        unpack_and_verify_voltron_cond_packet,
+    )
+except ModuleNotFoundError:
+    PlatosKeyConditioning = None
+    FROZEN_DONOR_ARTIFACTS = None
+    VOLTRON_PACKET_MAX_BYTES = 2 * 1024 * 1024
+    bf16_u16_to_f32 = None
+    unpack_and_verify_voltron_cond_packet = None
 
-FROZEN_Z_IMAGE_TURBO_KEY = Path(
-    "/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors"
-)
-TAB_S8P_NEON_REPORT = Path(
-    "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_arm64_neon_tabs8p_report.json"
-)
-FEASIBILITY_REPORT = Path(
-    "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/z_image_turbo_mobile_feasibility.json"
-)
-NEURAL_E2E_REPORT = Path(
-    "/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914_neural/neural_e2e_summary.json"
-)
+FROZEN_Z_IMAGE_TURBO_KEY = PLATOS_KEYS_ROOT / "wave_a" / "z_image_turbo" / "inkling_to_z_image_turbo_platos_key.safetensors"
+TAB_S8P_NEON_REPORT = REPO_ROOT / "reports" / "voltron_914" / "z_image_turbo_arm64_neon_tabs8p_report.json"
+FEASIBILITY_REPORT = REPO_ROOT / "reports" / "voltron_914" / "z_image_turbo_mobile_feasibility.json"
+NEURAL_E2E_REPORT = REPO_ROOT / "reports" / "voltron_914_neural" / "neural_e2e_summary.json"
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +85,7 @@ class WorkloadProfile:
 
 
 def build_hardware_anchors() -> Dict[str, Any]:
-    """Load exact measured anchors from verified JSON reports on Devbox."""
+    """Load exact measured anchors from verified JSON reports in the repository."""
     neon = json.loads(TAB_S8P_NEON_REPORT.read_text(encoding="utf-8"))
     feas = json.loads(FEASIBILITY_REPORT.read_text(encoding="utf-8"))
     neural = json.loads(NEURAL_E2E_REPORT.read_text(encoding="utf-8"))
@@ -830,7 +832,7 @@ def write_markdown_report(report: Dict[str, Any], md_path: Path) -> None:
     speedup_preview = p2["steady_state_turn_s"] / max(0.001, p4["steady_state_turn_s"])
 
     lines = [
-        "# Voltron #914: 2x vs 4x Galaxy S26 Offline Multimedia Studio Simulation & VPKE v1 LAN Benchmark",
+        "# Voltron: 2x vs 4x Galaxy S26 Offline Multimedia Studio Simulation & VPKE v1 LAN Benchmark",
         "",
         "## 1. Bottom Line (Direct Answer to 2x vs 4x S26 Tipping Point)",
         "",
@@ -845,9 +847,9 @@ def write_markdown_report(report: Dict[str, Any], md_path: Path) -> None:
         f"| Galaxy S26 RAM (`MemTotal` / idle `MemAvailable` / safe Vulkan cap) | `11,085` / `5,801.6` / `4,800 MiB` | `MEASURED_S26` | `z_image_turbo_mobile_feasibility.json` |",
         f"| Galaxy S26 `Z-Image-Turbo` 30-block x 8-step `coopmat` GEMM subtotal | `49.21 s` (`1.04-2.68 TFLOPS`) | `MEASURED_S26` | `z_image_turbo_mobile_feasibility.json` |",
         f"| Galaxy S26 `Inkling-2-Mini` EXL3 decode / load / cache | `9.77-10.71 tok/s` / `5,343 ms` / `3,840 MiB` | `MEASURED_S26` | `s26_iter7_1_matched_q4.log` |",
-        f"| Tab S8+ NEON FP16 Plato's Key (`45.1 MiB`, 4t) 16-tok / 64-tok | `20.33` min (`29.60` med) / `82.00` min (`87.25` med) ms | `MEASURED_TAB_S8P` | `z_image_turbo_arm64_neon_tabs8p_report.json` (`att-dc05a1c2`) |",
+        f"| Tab S8+ NEON FP16 Plato's Key (`45.1 MiB`, 4t) 16-tok / 64-tok | `20.33` min (`29.60` med) / `82.00` min (`87.25` med) ms | `MEASURED_TAB_S8P` | `z_image_turbo_arm64_neon_tabs8p_report.json` |",
         f"| Simulated S26 NEON FP16 Plato's Key (1.7x nominal, [1.5x-2.0x]) | `{anc['plato_key_projection_simulated_s26']['seq16_median_ms_nominal']} ms` (16t) / `{anc['plato_key_projection_simulated_s26']['seq64_median_ms_nominal']} ms` (64t) | `SIMULATED_S26_SCALED` | Scaled transparently from live Tab S8+ baseline |",
-        f"| Live Wi-Fi `VPKE v1` (`328,223 B`) HTTP POST to Tab S8+ (`192.168.86.146`) | `{wifi['rtt_min_ms']}` min / `{wifi['rtt_median_ms']}` med ms (`{wifi['effective_goodput_MBs']} MB/s`) | `MEASURED_WIFI_LAN` | Live 5-round probe (`sha256={wifi['vpke_packet_sha256'][:12]}...`) |",
+        f"| Live Wi-Fi `VPKE v1` (`328,223 B`) HTTP POST to Tab S8+ (`192.0.2.146`) | `{wifi['rtt_min_ms']}` min / `{wifi['rtt_median_ms']}` med ms (`{wifi['effective_goodput_MBs']} MB/s`) | `MEASURED_WIFI_LAN` | Live 5-round probe (`sha256={wifi['vpke_packet_sha256'][:12]}...`) |",
         "",
         "## 3. Cluster Comparison: Flagship Z-Image-Turbo Full Studio (3-Turn Simulation)",
         "",
@@ -867,7 +869,7 @@ def write_markdown_report(report: Dict[str, Any], md_path: Path) -> None:
         "## 5. Live VPKE v1 Wire Verification (Real 328,223 B Frozen Z-Image-Turbo Packet)",
         "",
         f"- **Packet**: `328,223 B` (`<= 2 MiB` hard cap), `sha256={report['vpke_packet']['packet_sha256']}`, projected from 64 real Inkling-2-Mini `fit_valdev` tokens (`d_2027=0.0` verified) through frozen `inkling_to_z_image_turbo_platos_key.safetensors` (`sha256={report['vpke_packet']['key_sha256'][:16]}...`).",
-        f"- **Live Wi-Fi LAN transfer (Devbox -> Galaxy Tab S8+)**: `5/5` rounds SHA-256 verified, median RTT **`{wifi['rtt_median_ms']} ms`** (`min={wifi['rtt_min_ms']} ms`, `max={wifi['rtt_max_ms']} ms`) — `<0.3%` of generation time.",
+        f"- **Live Wi-Fi LAN transfer (LAN host -> Galaxy Tab S8+)**: `5/5` rounds SHA-256 verified, median RTT **`{wifi['rtt_median_ms']} ms`** (`min={wifi['rtt_min_ms']} ms`, `max={wifi['rtt_max_ms']} ms`) — `<0.3%` of generation time.",
         f"- **Simulated 2x vs 4x S26 HTTP cluster fan-out**: `isSimulatedPeer=true` enforced on all simulated peers; 1-byte payload tamper rejected fail-closed with **HTTP 400**; 2x serialized wire fan-out **`{report['live_cluster_vpke_fanout']['cluster_2x_s26_vpke_wire']['total_wire_fanout_ms']} ms`** (`3 x 328,223 B`), 4x parallel 4-lane wire fan-out **`{report['live_cluster_vpke_fanout']['cluster_4x_s26_vpke_wire']['total_wire_fanout_ms']} ms`** (`4 x 328,223 B`).",
         "",
     ]
@@ -876,17 +878,21 @@ def write_markdown_report(report: Dict[str, Any], md_path: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Deterministic 2x vs 4x Galaxy S26 Voltron Simulator & VPKE v1 Benchmark")
-    ap.add_argument("--tab-url", default="http://192.168.86.146:41177", help="Live Galaxy Tab S8+ Voltron URL for real Wi-Fi VPKE probe")
+    ap.add_argument("--tab-url", default="http://127.0.0.1:41177", help="Live Galaxy Tab S8+ Voltron URL for real Wi-Fi VPKE probe")
     ap.add_argument("--wifi-rounds", type=int, default=5)
     ap.add_argument(
         "--out-json",
-        default="/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/voltron_2vs4_s26_sim_report.json",
+        default=str(REPO_ROOT / "reports" / "voltron_914" / "voltron_2vs4_s26_sim_report.json"),
     )
     ap.add_argument(
         "--out-md",
-        default="/home/orwel/dev_genius/engines/inkling-android/reports/voltron_914/voltron_2vs4_s26_sim_report.md",
+        default=str(REPO_ROOT / "reports" / "voltron_914" / "voltron_2vs4_s26_sim_report.md"),
     )
     args = ap.parse_args()
+    if PlatosKeyConditioning is None or FROZEN_DONOR_ARTIFACTS is None:
+        raise SystemExit(
+            "Missing optional platos_keys loaders. Set ATLAS_PLATOS_KEYS_DIR to a directory containing loaders/."
+        )
 
     anchors = build_hardware_anchors()
 
@@ -933,7 +939,7 @@ def main() -> None:
 
     report = {
         "schema_version": "voltron-914-2vs4-s26-sim/v1",
-        "owner_direction": "for full voltron to work for this you can simulate 2 s26s -- we want to try on just the 2 but i think we will beed 4",
+        "simulation_objective": "Compare 2x vs 3x vs 4x Galaxy S26 offline studio configurations to quantify memory and concurrency boundaries",
         "s24_ultra_untouched": True,
         "vpke_packet": {
             "key_path": str(FROZEN_Z_IMAGE_TURBO_KEY),

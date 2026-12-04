@@ -7,7 +7,7 @@ import java.security.MessageDigest
 
 /**
  * Exact Kotlin wire codec & fail-closed verifier for `VPKE` v1 Plato's Key LAN conditioning packets,
- * matching `/mnt/storage/omni_platos_keys_images/loaders/platos_key_schema.py` (#914 <-> #943).
+ * matching `platos_key_schema.py` in `Atlas3DSS/atlas-ingine`.
  *
  * Wire layout (little-endian):
  *   [0:4]     magic "VPKE"
