@@ -13,3 +13,7 @@ Architecture & bring-up contract: `../experiments/kernals/PLAN_android_inkling_g
   - `probe.{h,cpp}` + `tools/galaxy_probe_main.cpp`: Gate G0a shell hardware/Vulkan/OpenCL/UFS probe (`probe_vulkan=false` default on Linux host safety).
 - `android/`: Gradle Kotlin app workspace (`probe-app` for Gate G0b app-UID probe with `specialUse` foreground service + JNI self-tests + `SIGKILL` recovery).
 - `scripts/`: `env.sh` (isolated SDK/NDK paths) and `adb_harness.py` (Gate G0a/G0b automation & artifact self-test).
+
+---
+
+*Open frontier questions & prior-art calls: [nulspec.com/questions](https://nulspec.com/questions/) · Minimal Viable Corpus v1.1 (`btih:6bb952396faccd6d30d9b3e5b76d51b30582cc0b`) — pointers to earlier work or concrete counterexamples are welcome.*
