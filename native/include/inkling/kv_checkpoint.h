@@ -85,7 +85,7 @@ inkling_status_t validate_boundary_logits_v1(const std::vector<float>& loaded_lo
 class KvCheckpointStore {
  public:
   // Saves text-only kv_ckpt_v1 atomically using a unique per-writer temp file + fsync +
-  // rename + parent-dir fsync. Rejects media sessions (through #827).
+  // rename + parent-dir fsync. Rejects disk-media sessions in v1.
   // `test_truncate_after_bytes >= 0` is a fault-injection hook for atomic temp failure tests.
   static inkling_status_t save_v1(const std::string& out_path,
                                   const KvCheckpointProducerIdentity& producer,

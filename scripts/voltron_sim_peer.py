@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Memory/compute-capped simulated 4th phone peer for #914 Voltron N-phone Local Multimedia Mesh testing.
+Memory/compute-capped simulated 4th phone peer for Voltron N-phone Local Multimedia Mesh testing.
 
 Speaks the exact same LAN protocol as the Android VoltronMeshService:
   - UDP port 41914 capability beacons (broadcast + optional unicast targets)
@@ -33,7 +33,7 @@ DISCOVERY_UDP_PORT = 41914
 MAX_CONDITIONING_BYTES = 2 * 1024 * 1024  # 2 MiB Plato-Key budget
 
 
-def detect_lan_ip(target_ip: str = "192.168.86.1") -> str:
+def detect_lan_ip(target_ip: str = "192.0.2.1") -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect((target_ip, 80))
@@ -169,7 +169,7 @@ class SimulatedPeerState:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Simulated 4th phone peer for #914 Voltron LAN mesh")
+    ap = argparse.ArgumentParser(description="Simulated 4th phone peer for Voltron LAN mesh")
     ap.add_argument("--node-id", default="simphone4-voltron04")
     ap.add_argument("--display-name", default="Sim Phone 4")
     ap.add_argument("--model", default="SIM-PHONE4")

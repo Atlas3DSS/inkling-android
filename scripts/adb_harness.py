@@ -16,8 +16,8 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SDK_ROOT = Path(os.environ.get("INKLING_ANDROID_SDK", "/home/orwel/.local/opt/inkling-android-sdk"))
-ADB_BIN = os.environ.get("INKLING_ADB", "/home/orwel/.local/bin/adb")
+SDK_ROOT = Path(os.environ.get("INKLING_ANDROID_SDK") or os.environ.get("ANDROID_SDK_ROOT") or str(Path.home() / "Android" / "Sdk"))
+ADB_BIN = os.environ.get("INKLING_ADB", "adb")
 AAPT2_BIN = str(SDK_ROOT / "build-tools" / "36.0.0" / "aapt2")
 ARM64_BUILD_DIR = REPO_ROOT / "native" / "build-android-arm64"
 HOST_BUILD_DIR = REPO_ROOT / "native" / "build-host"

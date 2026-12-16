@@ -64,7 +64,7 @@ data class HybridTurnResult(
 )
 
 /**
- * Step 1 Zero-Filler Hybrid Orchestrator (#872 / #914 / #933):
+ * Step 1 Zero-Filler Hybrid Orchestrator:
  *
  * Protocol invariants enforced:
  *   1. Single atomic winner ([RaceWinner]) arbitrated on an absolute monotonic deadline

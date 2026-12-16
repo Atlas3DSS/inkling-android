@@ -10,9 +10,9 @@ import kotlin.math.ln
 
 /**
  * Pure-Kotlin zero-dependency client & on-device single-pass calibrated decision engine for
- * `#966 AtlasDecisionCartridge + POST /v1/decide`.
+ * `AtlasDecisionCartridge + POST /v1/decide`.
  *
- * Mirrors `/mnt/storage/atlas_decision_966/src/atlas_decision_cartridge.py` and `verifiers.py`
+ * Mirrors `atlas_decision_cartridge.py` and `verifiers.py` from `Atlas3DSS/atlas-decision-966`
  * identically in IEEE 754 FP64 + exact `BigDecimal` arithmetic so Galaxy S26 / Tab S8+ Voltron
  * nodes achieve exact numerical parity with desktop `ingine-serve` single-pass decisions.
  */

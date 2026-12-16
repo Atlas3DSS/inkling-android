@@ -977,7 +977,7 @@ class MainViewModel(
         // 3-Tier Tiny Array execution:
         //   Tier 1: Qwen3.8/3.5-0.8B Fast Talker (ARM64 KleidiAI, ~63 tok/s, fast native web_search + triage)
         //   Tier 2: Inkling-2-Mini On-Device (Adreno Vulkan EXL3)
-        //   Tier 3: #872 Local LAN Home Brain (user-configured ingine-serve, zero cloud)
+        //   Tier 3: Local LAN Home Brain (user-configured ingine-serve, zero cloud)
         val assistantMsgId = "a-${now + 1}"
         val attachmentNote = if (attachment != null) " · Vision encoding not wired (text-only)" else ""
         val routingMode = state.arrayRoutingMode
@@ -1429,7 +1429,7 @@ class MainViewModel(
                 }
             }
 
-            // Helper to execute Tier 3 (#872 Home Brain Local LAN server) with optional fallback to Tier 2.
+            // Helper to execute Tier 3 (Home Brain Local LAN server) with optional fallback to Tier 2.
             suspend fun runTier3HomeBrain(trailPrefix: String, fallbackToInkling: Boolean): Boolean {
                 finalTierTrail = if (trailPrefix.isNotBlank()) "$trailPrefix -> Home LAN" else "Home LAN"
                 lastLiveTokS = 0.0
@@ -1906,7 +1906,7 @@ class MainViewModel(
                     }
                 }
 
-                // True 3-tier cascade: Tier 1 (0.8B) -> Tier 2 (Inkling) -> Tier 3 (#872 Home Brain LAN)
+                // True 3-tier cascade: Tier 1 (0.8B) -> Tier 2 (Inkling) -> Tier 3 (Home Brain LAN)
                 if (tier2EscalatedToHome && !cancelRequested.get()) {
                     runTier3HomeBrain(
                         trailPrefix = finalTierTrail,

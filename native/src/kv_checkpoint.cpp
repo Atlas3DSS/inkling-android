@@ -138,7 +138,7 @@ inkling_status_t KvCheckpointStore::save_v1(const std::string& out_path,
                                             std::string* out_temp_path,
                                             std::int64_t test_fail_after_bytes) {
   if (state.has_media) {
-    if (out_err) *out_err = "kv_ckpt_v1 strictly rejects disk-media checkpoints through #827";
+    if (out_err) *out_err = "kv_ckpt_v1 strictly rejects disk-media checkpoints";
     return INKLING_ERR_MEDIA_CKPT_REJECTED_V1;
   }
   if (out_path.empty() || is_all_zero(producer.pack_sha256) || producer.max_ctx_at_save == 0) {
@@ -285,7 +285,7 @@ inkling_status_t KvCheckpointStore::load_v1(const std::string& path,
                                             KvStateSnapshot* live_state,
                                             std::string* out_err) {
   if (requested_schema_version >= 2) {
-    if (out_err) *out_err = "kv_ckpt_v2 multimodal schema is locked until #827 lands";
+    if (out_err) *out_err = "kv_ckpt_v2 multimodal schema is not yet enabled";
     return INKLING_ERR_V2_LOCKED_UNTIL_827;
   }
   if (live_state == nullptr || path.empty()) {
@@ -326,7 +326,7 @@ inkling_status_t KvCheckpointStore::load_v1(const std::string& path,
     return INKLING_ERR_CKPT_CORRUPT;
   }
   if (hdr.schema_version == 2) {
-    if (out_err) *out_err = "kv_ckpt_v2 checkpoint locked until #827 lands";
+    if (out_err) *out_err = "kv_ckpt_v2 checkpoint is not yet enabled";
     close_fd();
     return INKLING_ERR_V2_LOCKED_UNTIL_827;
   }
@@ -336,7 +336,7 @@ inkling_status_t KvCheckpointStore::load_v1(const std::string& path,
     return INKLING_ERR_CKPT_CORRUPT;
   }
   if ((hdr.flags & kFlagHasMedia) != 0) {
-    if (out_err) *out_err = "kv_ckpt_v1 rejects media checkpoints through #827";
+    if (out_err) *out_err = "kv_ckpt_v1 rejects disk-media checkpoints";
     close_fd();
     return INKLING_ERR_MEDIA_CKPT_REJECTED_V1;
   }

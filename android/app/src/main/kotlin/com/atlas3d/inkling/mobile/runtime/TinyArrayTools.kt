@@ -71,7 +71,7 @@ object FastTalkerCatalog {
 
 /**
  * Tool schemas and system prompt builder for the 3-Tier Tiny Array:
- *   Tier 1 (0.8B Fast Talker) -> host web_search / Tier 2 (Inkling-2-Mini) / Tier 3 (#872 Home Brain LAN).
+ *   Tier 1 (0.8B Fast Talker) -> host web_search / Tier 2 (Inkling-2-Mini) / Tier 3 (Home Brain LAN).
  */
 object TinyArrayTools {
     const val TOOL_WEB_SEARCH = WebSearchTool.TOOL_NAME

@@ -254,7 +254,7 @@ fun ChatScreen(
                             value = uiState.homeBrainUrlInput,
                             onValueChange = onHomeBrainUrlChange,
                             placeholder = {
-                                Text("Home Brain LAN (e.g. 192.168.86.28:8080)", style = MaterialTheme.typography.labelSmall)
+                                Text("Home Brain LAN (e.g. 192.168.1.28:8080)", style = MaterialTheme.typography.labelSmall)
                             },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.labelSmall,
@@ -278,7 +278,7 @@ fun ChatScreen(
                             }
                         }
 
-                        // Voltron Multi-Phone Quantum Array (#914 / #872): live LAN discovery, dynamic role sharding, TV cast
+                        // Voltron Multi-Phone Quantum Array: live LAN discovery, dynamic role sharding, TV cast
                         Surface(
                             color = Color(0xFFF3F7EC),
                             shape = RoundedCornerShape(12.dp),

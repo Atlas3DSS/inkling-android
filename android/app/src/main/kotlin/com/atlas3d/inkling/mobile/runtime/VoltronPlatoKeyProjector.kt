@@ -10,10 +10,10 @@ import java.nio.channels.FileChannel
 import java.security.MessageDigest
 
 /**
- * Frozen Wave A Z-Image / Z-Image-Turbo Plato's Key contract pins (`#914 <-> #943`, `att-efbf4370`).
+ * Frozen Wave A Z-Image / Z-Image-Turbo Plato's Key contract pins.
  *
- * Matches `/mnt/storage/omni_platos_keys_images/loaders/target_registry.py` and
- * `/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/z_image_turbo_fit_valdev_report.json`.
+ * Matches `target_registry.py` and
+ * `z_image_turbo_fit_valdev_report.json` in the Plato's Key loaders suite.
  */
 object VoltronZImageTurboKeySpec {
     const val TARGET_ID: String = "z_image_turbo"
@@ -212,11 +212,11 @@ object VoltronPlatoKeyNative {
 }
 
 /**
- * Zero-dependency on-device `platos_key_v2` `.safetensors` loader + affine projector for Voltron `#914`.
+ * Zero-dependency on-device `platos_key_v2` `.safetensors` loader + affine projector for Voltron.
  *
  * Memory-maps the `R` matrix (`[9216, 2560]` FP16 = 47.19 MiB) directly via `FileChannel.map` (zero Java heap
  * allocation for `R`) and evaluates the exact FP64 affine map matching
- * `/mnt/storage/omni_platos_keys_images/loaders/platos_key_schema.py`:
+ * `platos_key_schema.py`:
  *
  *     y_hat = target_mean + scale * ((x - donor_mean) @ R)
  *

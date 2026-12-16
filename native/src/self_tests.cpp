@@ -650,7 +650,7 @@ SuiteResult run_kv_checkpoint_suite(const std::string& work_dir) {
 
   std::string err, tmp_used;
 
-  // 1. Media checkpoints rejected in v1; v2 locked until #827.
+  // 1. Media checkpoints rejected in v1; v2 remains locked.
   {
     KvStateSnapshot media_snap = snap;
     media_snap.has_media = true;

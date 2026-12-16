@@ -12,7 +12,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 
 /**
- * Actual Android ART App-process JNI instrumentation for #966 AtlasDecisionCartridge.
+ * Actual Android ART App-process JNI instrumentation for AtlasDecisionCartridge.
  *
  * Runs inside the real `com.atlas3d.inkling.mobile` process via `am instrument`, loading
  * `libfast_talker_jni.so` through `FastTalkerNativeBridge` (`System.loadLibrary("fast_talker_jni")`)

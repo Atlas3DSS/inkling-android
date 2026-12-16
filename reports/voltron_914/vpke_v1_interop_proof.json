@@ -1,7 +1,7 @@
 {
   "contract": "VPKE v1 (voltron-plato-cond-packet/v1)",
-  "python_reference": "/mnt/storage/omni_platos_keys_images/loaders/platos_key_schema.py",
-  "kotlin_implementation": "/home/orwel/dev_genius/engines/inkling-android/android/app/src/main/kotlin/com/atlas3d/inkling/mobile/runtime/VoltronPlatoKeyPacket.kt",
+  "python_reference": "platos_keys/loaders/platos_key_schema.py",
+  "kotlin_implementation": "android/app/src/main/kotlin/com/atlas3d/inkling/mobile/runtime/VoltronPlatoKeyPacket.kt",
   "voltron_endpoint": "POST /v1/voltron/media (fail-closed VPKE v1 verification wired in VoltronArrayManager.kt)",
   "test_shape": [
     64,

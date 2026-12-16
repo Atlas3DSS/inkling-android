@@ -995,7 +995,7 @@ class AppCoreUnitTest {
     @Test
     fun homeBrainClientEnforcesLocalLanOnlyAndParsesStreamingSseAndReasoningEffortOff() {
         val client = HomeBrainClient(connectTimeoutMs = 2_000, readTimeoutMs = 5_000)
-        assertTrue(client.isLocalLanUrl("http://192.168.86.28:8080"))
+        assertTrue(client.isLocalLanUrl("http://192.168.1.28:8080"))
         assertTrue(client.isLocalLanUrl("10.0.0.5:8080"))
         assertTrue(client.isLocalLanUrl("http://127.0.0.1:8080"))
         assertTrue(client.isLocalLanUrl("http://homebrain.local:8080"))
@@ -1092,9 +1092,9 @@ class AppCoreUnitTest {
             )
 
             val cfgStore = HomeBrainConfigStore(File(dir, "hb.json"))
-            cfgStore.save(HomeBrainConfig(baseUrl = "http://192.168.86.28:8080", routingMode = ArrayRoutingMode.AUTO))
+            cfgStore.save(HomeBrainConfig(baseUrl = "http://192.168.1.28:8080", routingMode = ArrayRoutingMode.AUTO))
             val loaded = cfgStore.load()
-            assertEquals("http://192.168.86.28:8080", loaded.baseUrl)
+            assertEquals("http://192.168.1.28:8080", loaded.baseUrl)
             assertEquals(ArrayRoutingMode.AUTO, loaded.routingMode)
 
             val fakeFt = object : FastTalkerRuntime {
@@ -1222,7 +1222,7 @@ class AppCoreUnitTest {
             hasVulkan = true,
             hasFastTalker = true,
             hasInklingMini = true,
-            hostAddress = "192.168.86.162",
+            hostAddress = "192.168.1.162",
             port = 41234,
         )
         // JSON round-trip preserves exact hardware & protocol fields
@@ -1281,7 +1281,7 @@ class AppCoreUnitTest {
             hasFastTalker = true,
             hasInklingMini = true,
             hasHomeGpu = true,
-            hostAddress = "192.168.86.28",
+            hostAddress = "192.168.1.28",
             port = 8080,
         )
         val arrayPlan = VoltronRolePlanner.plan(listOf(s24u, s23, tabS9, homeGpu), localNodeId = s24u.nodeId)
@@ -1305,7 +1305,7 @@ class AppCoreUnitTest {
         assertEquals("s24u-1", migratedWarm.nodeForRole(VoltronRole.FAST_TALKER_VOICE)?.nodeId)
 
         // Voltron peer chat wire protocol enforces private-LAN-only and round-trips messages + thinking mode
-        assertTrue(VoltronWireProtocol.isLocalLanIpOrLoopback("192.168.86.162"))
+        assertTrue(VoltronWireProtocol.isLocalLanIpOrLoopback("192.168.1.162"))
         assertTrue(VoltronWireProtocol.isLocalLanIpOrLoopback("10.0.0.4"))
         assertTrue(VoltronWireProtocol.isLocalLanIpOrLoopback("127.0.0.1"))
         assertFalse(VoltronWireProtocol.isLocalLanIpOrLoopback("8.8.8.8"))
@@ -1379,7 +1379,7 @@ class AppCoreUnitTest {
         assertEquals(3, samsung3.realMobileCount)
         assertEquals(0, samsung3.simulatedPeerCount)
 
-        // Dynamic N-phone progression (1 -> 2 -> 3 -> 4 devices) with honest 3 real + 1 simulated peer labeling (#914)
+        // Dynamic N-phone progression (1 -> 2 -> 3 -> 4 devices) with honest 3 real + 1 simulated peer labeling
         val tier1 = VoltronRolePlanner.plan(listOf(s26Live), localNodeId = s26Live.nodeId)
         assertEquals(com.atlas3d.inkling.mobile.runtime.VoltronStudioTier.SOLO_BRAIN_VOICE, tier1.studioTier)
         assertNull(tier1.nodeForRole(VoltronRole.MEDIA_ARTIST))
@@ -1499,7 +1499,7 @@ class AppCoreUnitTest {
             tmpModels.deleteRecursively()
         }
 
-        // VPKE v1 (#914 <-> #943 Z-Image-Turbo Plato's Key) round-trip + tamper + non-finite + oversize fail-closed checks
+        // VPKE v1 (Z-Image-Turbo Plato's Key) round-trip + tamper + non-finite + oversize fail-closed checks
         val seqLen = 64
         val dim = 2560
         // Valid finite IEEE 754 FP16 values: 0x3C00 = 1.0f16, 0x3800 = 0.5f16
@@ -2368,8 +2368,8 @@ class AppCoreUnitTest {
             }
 
             // If Wave A frozen Z-Image-Turbo key is staged on this host, verify pinned SHA + live projection
-            val frozenKey = File("/mnt/storage/omni_platos_keys_images/wave_a/z_image_turbo/inkling_to_z_image_turbo_platos_key.safetensors")
-            if (frozenKey.isFile) {
+            val frozenKey = System.getenv("ATLAS_FROZEN_PLATOS_KEY_PATH")?.takeIf { it.isNotBlank() }?.let { File(it) }
+            if (frozenKey != null && frozenKey.isFile) {
                 assertEquals(
                     com.atlas3d.inkling.mobile.runtime.VoltronZImageTurboKeySpec.FROZEN_PRIMARY_KEY_BYTES,
                     frozenKey.length(),

@@ -38,10 +38,10 @@ data class HomeBrainPrewarmResult(
 )
 
 /**
- * Tier 3 `#872` Local LAN Home Brain client talking to a user-configured `ingine-serve` / OpenAI-compatible
+ * Tier 3 Local LAN Home Brain client talking to a user-configured `ingine-serve` / OpenAI-compatible
  * endpoint on the local network (empty by default, zero Atlas cloud servers).
  *
- * Uses `reasoning_effort="none"` when Thinking is Off (per verified #872 `ingine-serve` behavior),
+ * Uses `reasoning_effort="none"` when Thinking is Off (per verified `ingine-serve` behavior),
  * parses both `delta.content` and `delta.reasoning_content`, supports endpointing pre-warm
  * (`POST /v1/atlas/prewarm`) and exact prefix-locked continuation (`continue_final_message=true`
  * + `atlas_assistant_prefix`), and timestamps true phone-side first-token latency.
